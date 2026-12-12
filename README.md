@@ -193,3 +193,118 @@ go run ./cmd/wss -addr :8081
 4. 并发控制与背压：并发槽位/工作队列，限制在跑实例与下游并发。
 5. 持久化后端：DB/Redis 替换文件仓储，审计一并持久化以支撑重启后历史补发。
 6. executor 更名映射（`SetName`）与注册表一致性补全。
+
+## 业务执行器接入参考（暂停 / 挂起生命周期）
+
+接入自有动作时，先区分两种"休眠"，二者对执行器代码的要求不同：
+
+| 场景 | 谁触发 | 动作本体是否执行 | 方法内是否处理挂起 | 恢复方式 |
+| --- | --- | --- | --- | --- |
+| 模板 `isSuspend` 默认休眠 | 模板标记，调度时引擎拦截 | 第一次不执行，等 `Resume` | **不需要**，休眠/恢复由调度层负责 | `Resume` 重跑动作链 |
+| 运行中 Pause | API 对在跑实例调用 Pause | 已经在跑，需要被暂停住 | 需要：循环查 `State()` + `WaitPause()` 阻塞 | `Resume` 唤醒 `WaitPause` 继续 |
+
+判断口径：
+
+- 只走模板 `isSuspend` 默认休眠：普通 code，不写挂起检查。
+- 要支持运行中暂停 / 恢复：加 `State()` / `WaitPause()` 那套。
+- 两者都要：直接加上即可，对 `isSuspend` 路径无副作用（动作一开始没跑，这段代码不会执行到）。
+- 无论哪种场景，方法都保留 `ctx`、IO 透传 `ctx`，以响应超时与取消。
+- `Resume` 是**重跑整个动作链**，不是断点续跑；动作内进度若没落库，恢复后从头开始。
+
+### 示例：支持运行中暂停的 `tst` 动作
+
+`cmd/restapi/tst.go`：
+
+```go
+package main
+
+import (
+	"fmt"
+	"time"
+
+	"vipex.cc/wkf/app/vipex.cc/wkf/v1"
+	"vipex.cc/wkf/util/ext"
+)
+
+// tst 业务方法：覆盖运行中暂停/恢复，以及取消/超时打断。
+// 若只走模板 isSuspend 默认休眠，方法内不需要 State()/WaitPause() 这套。
+func tst(ctx *ext.AsynCtx, str string) (string, error) {
+	const step = 5 * time.Second // 分段粒度，按业务调整
+
+	for {
+		// ① 取消 / 超时：先查上下文错误
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+
+		// ② 运行中暂停：被 Pause 置 Paused 时阻塞等待，直到 Resume / Cancel / ctx 取消
+		if ctx.State() == ext.Paused {
+			if err := ctx.WaitPause(); err != nil {
+				return "", err
+			}
+		}
+
+		// ③ 本分段业务处理（替换为真实计算 / IO；IO 必须把 ctx 透传下去）
+
+		// ④ 分段等待：select 监听取消/超时，不用 time.Sleep 阻塞整段
+		timer := time.NewTimer(step)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return "", ctx.Err()
+		}
+		timer.Stop()
+
+		// 业务结束时退出循环；此处占位
+		break
+	}
+
+	return str, nil
+}
+
+// RegisterTst 注册为模板中名为 tst 的动作。
+func RegisterTst(reg v1.Registry) {
+	reg.Register(&v1.FuncExecutor{Action: "tst", Run: tstRun})
+}
+
+func tstRun(ctx *ext.AsynCtx, act v1.Act) (v1.Output, error) {
+	raw, ok := act.Params["str"]
+	if !ok {
+		return nil, fmt.Errorf("missing param: str")
+	}
+	str, ok := raw.(string)
+	if !ok {
+		return nil, fmt.Errorf("param str must be string, got %T", raw)
+	}
+
+	out, err := tst(ctx, str)
+	if err != nil {
+		return nil, err
+	}
+	return v1.Output{"result": out}, nil
+}
+```
+
+`cmd/restapi/main.go` 接入一行：
+
+```go
+reg := executor.New()
+RegisterTst(reg) // 新增
+```
+
+模板 YML：
+
+```yaml
+tasks:
+  - id: biz-tst
+    action:
+      - name: tst
+        params: { str: "hello" }
+    timeout: "10m" # 按业务预估时长留余量；到期 ctx 自动取消
+    retry:
+      count: 2
+      interval: "10s"
+```
+
+> 注册名 `Action: "tst"` 必须与模板 `action.name: tst` 一致。业务错误返回 `error` 后由引擎按 `retry` 重试，耗尽后置节点 Failed；超时/取消经 `ctx.Done()` 打断并落为 Failed。
