@@ -8,7 +8,7 @@
 go run ./cmd/restapi -addr :8080 -config ./config
 ```
 
-- `-data`：持久化目录（默认 `./data`），实例/节点/动作/模板落盘 JSON。
+- `-data`：持久化目录（默认 `./data`），实例/节点/动作/模板落盘 JSON，审计事件按实例分文件落 JSONL。
 - `-config`：模板目录（默认 `./config`），启动扫描全部 `.yml/.yaml` 入库。
 - 启动时 `Recover()` 续跑上次未完成的实例。
 
@@ -45,5 +45,5 @@ go run ./cmd/restapi -addr :8080 -config ./config
 ## 其他
 
 - CORS 默认全放行（`Allow-Origin: *`，预检 204）；预留 `Authenticator` 鉴权钩子，默认放行。
-- 总线与审计为进程内内存：单副本自洽；事件流/审计不持久化，重启后历史补发清空。多副本横向扩容需外部 MQ/DB，属后续演进。
+- 事件总线为进程内扇出，慢订阅 channel 满即丢弃；审计历史落 JSONL（`events/<实例ID>.jsonl`），启动回填，重启后 WS 历史可补发。多副本横向扩容需外部 MQ/DB，属后续演进。
 - `Recover / Cancel / WaitInstance` 尚未纳入 `v1.Engine` 接口（历史遗留），服务端经具体引擎类型调用，本次不扩展契约。

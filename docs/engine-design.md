@@ -136,14 +136,14 @@ internal/engine/
 6. 节点 CostMS 只统计 Running 区间，不含挂起与等待依赖的空闲时间。
 7. 编排为**异步**：`Run` 先落 Running 实例并登记运行态后立即返回实例 ID，编排在后台 goroutine；`WaitInstance(id, timeout)` 阻塞等待终结，供 CLI / 测试 / 同步调用方使用。节点 child 超时/取消即打断等待，但底层动作 goroutine 不可强杀；实例级总 deadline 由根 `AsynCtx` 默认 72h 兜底（`WithInstanceTimeout` 可覆盖），到期自动取消。
 8. **进度可观察**：节点（Stage/Step/Task）进入执行时置 Running、回写仓储并发布 `NodeRunning`；动作开始/成功/失败分别发布 `ActStarted/ActSucceeded/ActFailed`。事件经总线推送 WS 订阅方，并同步入审计支持断线补发；REST 轮询详情也能读到 Running 节点。
-9. **持久化与续跑**：默认文件 JSON 仓储落盘实例/节点/动作/模板；模板启动由 `ImportTemplateDir` 扫描配置目录 `.yml/.yaml` 入库，`Recover()` 扫描非终态实例从断点续跑，模板按 ID+Version+Description 三键读回。已 Succeeded 子树跳过，Suspended 保持等待唤醒，中断节点重跑未完成部分（要求动作幂等）。`Cancel` 置 Failed + 原因并中断后台编排，终态不引入独立 Cancelled 状态。
+9. **持久化与续跑**：默认文件仓储落盘实例/节点/动作/模板 JSON，审计事件按实例分文件落 JSONL；模板启动由 `ImportTemplateDir` 扫描配置目录 `.yml/.yaml` 入库，`Recover()` 扫描非终态实例从断点续跑，模板按 ID+Version+Description 三键读回。已 Succeeded 子树跳过，Suspended 保持等待唤醒，中断节点重跑未完成部分（要求动作幂等）。`Cancel` 置 Failed + 原因并中断后台编排，终态不引入独立 Cancelled 状态。
 
 ## 10. 横切与入口实现现状
 
 ### 横切（internal）
 
 - **eventbus**：非阻塞扇出，发布者永不阻塞；订阅 channel 满时按慢订阅策略丢弃事件，丢弃计数经 `Dropped()` 暴露供监控。需不丢事件时由订阅方使用足够缓冲 channel 或替换持久化总线。
-- **audit**：`Query` 支持按实例 ID、操作人、起止时间范围过滤；空条件不过滤。
+- **audit**：适配层转发仓储，`Query` 支持按实例 ID、操作人、起止时间范围过滤，空条件不过滤；审计事件落 JSONL 并启动回填，重启后 WS 历史可补发。
 - **logger**：基于标准库 `log` 输出级别 + 结构化字段（key=value），后端可替换为 zap 等。
 
 ### 入口（cmd，C/S 分离）

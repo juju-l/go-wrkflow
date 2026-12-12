@@ -29,7 +29,7 @@ go-wrkflow/
 │   ├── executor/      执行器注册表
 │   ├── repository/    仓储实现：内存 + 文件 JSON
 │   ├── eventbus/      全量订阅事件总线
-│   ├── audit/         操作审计记录与查询
+│   ├── audit/         操作审计适配层（历史落仓储 JSONL）
 │   ├── logger/        结构化日志
 │   ├── runtime/       实例运行时临时态
 │   ├── engine/        核心调度器（装配上述依赖）
@@ -110,7 +110,7 @@ _ = e.WaitInstance(instID, 30*time.Second) // 阻塞等待，超时返回 error
 
 ### 持久化与断点续跑
 
-- REST / WS 入口默认用**本地文件 JSON 仓储**（`-data` 目录，默认 `./data`）：实例、节点、动作、模板落盘，启动时加载回内存；后续可替换为 DB/Redis 后端，引擎编排不变。
+- REST / WS 入口默认用**本地文件仓储**（`-data` 目录，默认 `./data`）：实例、节点、动作、模板落盘 JSON，审计事件按实例分文件落 JSONL，启动时加载回内存；后续可替换为 DB/Redis 后端，引擎编排不变。
 - 启动时 `Recover()` 扫描非终态实例并从断点续跑：已 `Succeeded` 的子树跳过；`Suspended` 保持等待人工 `Resume`；中断在 `Running/Pending/Failed` 的节点保留已成功后代，重跑未完成部分。
 - 模板按 **ID + Version + Description** 三键定位读回。
 - 中断节点重跑**要求业务动作幂等**（下单/扣库存等不可重复生效）；`Cancel` 置 Failed + 原因并中断后台编排，终态不引入独立 Cancelled 状态。
@@ -180,9 +180,9 @@ go run ./cmd/wss -addr :8081
 
 - parser：yaml.v3 解析 + 层级/必填/依赖校验。
 - executor：执行器注册表（注册/按名取/注销）。
-- repository：内存实现 + 文件 JSON 仓储（实例/节点/动作/模板落盘，启动回填）。
+- repository：内存实现 + 文件仓储（实例/节点/动作/模板落盘 JSON，审计事件落 JSONL，启动回填）。
 - engine：实例创建（UUID v4 标识）、节点/动作编排、挂起/恢复/终止、事件发布、Record→View 投影、断点续跑 `Recover`、配置目录模板导入、按模板 ID 拉起实例、模板列表/详情查询。
-- eventbus：非阻塞扇出、慢订阅丢弃计数；audit：按实例/操作人/时间过滤查询。
+- eventbus：非阻塞扇出、慢订阅丢弃计数；audit：适配层转发仓储，审计事件落 JSONL，按实例/操作人/时间过滤查询。
 - util/id：零依赖 UUID v4 生成；util/ext：实例/节点异步生命周期上下文。
 
 ### 待落地
@@ -191,7 +191,7 @@ go run ./cmd/wss -addr :8081
 2. 动作中断检查：已提供 `FuncExecutor` / `WrapInterrupt` 骨架与入口 ctx 检查；长任务需在动作内部循环/IO 间隙监听 `ctx.Done()`、底层请求透传 ctx。Go 不可强杀 goroutine，动作本体不监听时，取消/超时后仍会跑到自然结束。
 3. `Cancel` 收尾资源清理：在跑动作 goroutine 不可强杀，待动作返回后释放；暂停（Suspended，可恢复）与取消（Failed，不可恢复）语义已分离。
 4. 并发控制与背压：并发槽位/工作队列，限制在跑实例与下游并发。
-5. 持久化后端：DB/Redis 替换文件仓储，审计一并持久化以支撑重启后历史补发。
+5. 持久化后端：DB/Redis 替换文件仓储；审计事件当前已落文件 JSONL，随后端迁移入库。
 6. executor 更名映射（`SetName`）与注册表一致性补全。
 
 ## 业务执行器接入参考（暂停 / 挂起生命周期）
