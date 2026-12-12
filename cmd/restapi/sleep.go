@@ -15,7 +15,7 @@ func RegisterSleep(reg v1.Registry) {
 
 // sleepRun 按参数等待指定时长，等待可被上下文取消/超时打断。
 // 支持参数：duration/delay（如 2s / 1500ms）、seconds（数值秒）。
-func sleepRun(ctx *ext.AsynCtx, act v1.Act) (v1.Output, error) {
+func sleepRun(ctx *ext.AsynCtx, act v1.Act, log v1.Logger) (v1.Output, error) {
 	d := sleepDuration(act.Params)
 	if d > 0 {
 		if ctx == nil {

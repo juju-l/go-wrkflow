@@ -268,7 +268,8 @@ func RegisterTst(reg v1.Registry) {
 	reg.Register(&v1.FuncExecutor{Action: "tst", Run: tstRun})
 }
 
-func tstRun(ctx *ext.AsynCtx, act v1.Act) (v1.Output, error) {
+// tstRun 适配层：从模板参数取入参，调用业务方法；log 由引擎注入，供业务统一打日志。
+func tstRun(ctx *ext.AsynCtx, act v1.Act, log v1.Logger) (v1.Output, error) {
 	raw, ok := act.Params["str"]
 	if !ok {
 		return nil, fmt.Errorf("missing param: str")
@@ -276,6 +277,10 @@ func tstRun(ctx *ext.AsynCtx, act v1.Act) (v1.Output, error) {
 	str, ok := raw.(string)
 	if !ok {
 		return nil, fmt.Errorf("param str must be string, got %T", raw)
+	}
+
+	if log != nil {
+		log.Info("tst start", v1.LogField{Key: "act", Value: act.Name})
 	}
 
 	out, err := tst(ctx, str)

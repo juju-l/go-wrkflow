@@ -120,7 +120,7 @@ func (e *Engine) executeWithTimeout(exec v1.Executor, act *v1.Act, async *ext.As
 	}
 	ch := make(chan result, 1)
 	go func() {
-		out, err := exec.Execute(async, *act)
+		out, err := exec.Execute(async, *act, e.log)
 		ch <- result{out: out, err: err}
 	}()
 

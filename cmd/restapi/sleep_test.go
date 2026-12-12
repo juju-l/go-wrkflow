@@ -31,7 +31,7 @@ func TestSleepDuration(t *testing.T) {
 
 func TestSleepRun_Success(t *testing.T) {
 	ctx := ext.New(nil)
-	out, err := sleepRun(ctx, v1.Act{Params: map[string]any{"duration": "20ms"}})
+	out, err := sleepRun(ctx, v1.Act{Params: map[string]any{"duration": "20ms"}}, nil)
 	if err != nil {
 		t.Fatalf("err = %v", err)
 	}
@@ -44,7 +44,7 @@ func TestSleepRun_Cancelled(t *testing.T) {
 	ctx := ext.New(nil)
 	ctx.Cancel()
 	start := time.Now()
-	_, err := sleepRun(ctx, v1.Act{Params: map[string]any{"duration": "500ms"}})
+	_, err := sleepRun(ctx, v1.Act{Params: map[string]any{"duration": "500ms"}}, nil)
 	if err == nil {
 		t.Fatal("want cancel error, got nil")
 	}

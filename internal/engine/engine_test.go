@@ -21,7 +21,7 @@ type fakeExec struct {
 
 func (f *fakeExec) Name() v1.ActionName     { return f.name }
 func (f *fakeExec) SetName(n v1.ActionName) { f.name = n }
-func (f *fakeExec) Execute(ctx *ext.AsynCtx, _ v1.Act) (v1.Output, error) {
+func (f *fakeExec) Execute(ctx *ext.AsynCtx, _ v1.Act, _ v1.Logger) (v1.Output, error) {
 	if f.delay > 0 {
 		time.Sleep(f.delay)
 	}

@@ -33,7 +33,7 @@ type Engine interface {
 type Executor interface {
 	Name() ActionName
 	SetName(name ActionName)
-	Execute(ctx *ext.AsynCtx, act Act) (Output, error)
+	Execute(ctx *ext.AsynCtx, act Act, log Logger) (Output, error)
 }
 
 // Registry 执行器注册表契约。
