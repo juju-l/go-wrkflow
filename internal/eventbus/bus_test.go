@@ -24,31 +24,6 @@ func TestPublishSubscribe(t *testing.T) {
 	}
 }
 
-func TestSubscribersCount(t *testing.T) {
-	b := New()
-	if b.Subscribers() != 0 {
-		t.Fatal("expect 0 subscribers")
-	}
-	ch1 := make(chan *v1.Event, 1)
-	s1 := b.Subscribe(ch1)
-	if b.Subscribers() != 1 {
-		t.Fatal("expect 1 subscriber")
-	}
-	ch2 := make(chan *v1.Event, 1)
-	s2 := b.Subscribe(ch2)
-	if b.Subscribers() != 2 {
-		t.Fatal("expect 2 subscribers")
-	}
-	b.Unsubscribe(s1)
-	if b.Subscribers() != 1 {
-		t.Fatal("expect 1 subscriber after unsubscribe")
-	}
-	b.Unsubscribe(s2)
-	if b.Subscribers() != 0 {
-		t.Fatal("expect 0 subscribers after unsubscribe")
-	}
-}
-
 func TestSlowSubscriberDrops(t *testing.T) {
 	b := New()
 	ch := make(chan *v1.Event, 1)

@@ -79,26 +79,6 @@ func (m *MemoryRepository) QueryTemplates(id v1.TemplateID) ([]*v1.TemplateRecor
 	return out, nil
 }
 
-// QueryAllTemplates 列出全部模板记录（跨 ID），按模板 ID、创建时间升序。
-func (m *MemoryRepository) QueryAllTemplates() ([]*v1.TemplateRecord, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	out := make([]*v1.TemplateRecord, 0)
-	for _, list := range m.templates {
-		for _, rec := range list {
-			cp := *rec
-			out = append(out, &cp)
-		}
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].ID != out[j].ID {
-			return out[i].ID < out[j].ID
-		}
-		return out[i].CreTime.Before(out[j].CreTime)
-	})
-	return out, nil
-}
-
 // SaveInstance 实例 upsert。
 func (m *MemoryRepository) SaveInstance(inst *v1.InstanceRecord) error {
 	if inst == nil {

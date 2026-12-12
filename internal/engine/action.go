@@ -1,20 +1,21 @@
 package engine
 
 import (
+	"errors"
 	"time"
 
 	"vipex.cc/wkf/app/vipex.cc/wkf/v1"
-	"vipex.cc/wkf/util/ext"
 )
 
 // runActionChain 执行节点的 Before/Main/After 链。
 // Before 失败中断 Main；After 无论 Main 成败都执行。
 // 返回节点终结状态与错误信息。
-func (e *Engine) runActionChain(node *v1.NodeRecord, ext *v1.Ext, async *ext.AsynCtx) (v1.NodeStatus, string) {
+func (e *Engine) runActionChain(ctx v1.Context, node *v1.NodeRecord, ext *v1.Ext) (v1.NodeStatus, string) {
+	timeout := parseDuration(ext.Timeout)
+
 	// BeforeAct：前置检查/预处理，任一失败中断 Main
-	for i := range ext.BeforeAct {
-		act := &ext.BeforeAct[i]
-		rec := e.execAct(node, act, &ext.Retry, v1.ActBefore, async)
+	for _, act := range ext.BeforeAct {
+		rec := e.execAct(ctx, node, act, ext.Retry, timeout, v1.ActBefore)
 		node.Acts = append(node.Acts, rec)
 		if rec.Status == v1.ActFailed {
 			return v1.NodeFailed, rec.Err
@@ -23,9 +24,8 @@ func (e *Engine) runActionChain(node *v1.NodeRecord, ext *v1.Ext, async *ext.Asy
 
 	// Main Action
 	var mainRec *v1.ActRecord
-	for i := range ext.Action {
-		act := &ext.Action[i]
-		mainRec = e.execAct(node, act, &ext.Retry, v1.ActMain, async)
+	for _, act := range ext.Action {
+		mainRec = e.execAct(ctx, node, act, ext.Retry, timeout, v1.ActMain)
 		node.Acts = append(node.Acts, mainRec)
 	}
 	if mainRec != nil && mainRec.Status == v1.ActFailed {
@@ -37,17 +37,16 @@ func (e *Engine) runActionChain(node *v1.NodeRecord, ext *v1.Ext, async *ext.Asy
 	}
 
 	// AfterAct：始终执行，失败不改变主状态
-	for i := range ext.AfterAct {
-		act := &ext.AfterAct[i]
-		rec := e.execAct(node, act, &ext.Retry, v1.ActAfter, async)
+	for _, act := range ext.AfterAct {
+		rec := e.execAct(ctx, node, act, ext.Retry, timeout, v1.ActAfter)
 		node.Acts = append(node.Acts, rec)
 	}
 
 	return v1.NodeSucceeded, ""
 }
 
-// execAct 执行单个动作，套动作级重试；超时/取消由节点子上下文承载，写入 ActRecord。
-func (e *Engine) execAct(node *v1.NodeRecord, act *v1.Act, retry *v1.Retry, kind v1.ActKind, async *ext.AsynCtx) *v1.ActRecord {
+// execAct 执行单个动作，套动作级重试与超时，写入 ActRecord。
+func (e *Engine) execAct(ctx v1.Context, node *v1.NodeRecord, act *v1.Act, retry *v1.Retry, timeout time.Duration, kind v1.ActKind) *v1.ActRecord {
 	rec := &v1.ActRecord{
 		Kind:    kind,
 		Name:    actName(act),
@@ -55,7 +54,6 @@ func (e *Engine) execAct(node *v1.NodeRecord, act *v1.Act, retry *v1.Retry, kind
 		Status:  v1.ActRunning,
 		CreTime: time.Now(),
 	}
-	e.publish(v1.EventActStarted, node.InstanceID, node.ID, kind, "", nil)
 
 	exec, err := e.registry.Get(rec.Name)
 	if err != nil {
@@ -63,29 +61,26 @@ func (e *Engine) execAct(node *v1.NodeRecord, act *v1.Act, retry *v1.Retry, kind
 		rec.Err = err.Error()
 		rec.UpTime = time.Now()
 		rec.DlvTime = time.Now()
-		e.publish(v1.EventActFailed, node.InstanceID, node.ID, kind, "", nil)
 		return rec
 	}
 
 	maxAttempts := 1
 	interval := time.Duration(0)
-	if retry.Count > 0 {
-		maxAttempts = retry.Count + 1
-	}
-	if retry.Interval != "" {
-		if d, err := time.ParseDuration(retry.Interval); err == nil {
-			interval = d
+	if retry != nil {
+		if retry.Count != nil && *retry.Count > 0 {
+			maxAttempts = *retry.Count + 1
+		}
+		if retry.Interval != nil {
+			if d, err := time.ParseDuration(*retry.Interval); err == nil {
+				interval = d
+			}
 		}
 	}
 
 	start := time.Now()
 	var lastErr error
 	for attempt := 0; attempt < maxAttempts; attempt++ {
-		if err := async.Err(); err != nil {
-			lastErr = err
-			break
-		}
-		out, err := e.executeWithTimeout(exec, act, async)
+		out, err := e.executeWithTimeout(ctx, exec, act, timeout)
 		if err == nil {
 			rec.Output = out
 			rec.Status = v1.ActSucceeded
@@ -93,7 +88,6 @@ func (e *Engine) execAct(node *v1.NodeRecord, act *v1.Act, retry *v1.Retry, kind
 			rec.CostMS = time.Since(start).Milliseconds()
 			rec.UpTime = time.Now()
 			rec.DlvTime = time.Now()
-			e.publish(v1.EventActSucceeded, node.InstanceID, node.ID, kind, "", nil)
 			return rec
 		}
 		lastErr = err
@@ -108,53 +102,59 @@ func (e *Engine) execAct(node *v1.NodeRecord, act *v1.Act, retry *v1.Retry, kind
 	rec.CostMS = time.Since(start).Milliseconds()
 	rec.UpTime = time.Now()
 	rec.DlvTime = time.Now()
-	e.publish(v1.EventActFailed, node.InstanceID, node.ID, kind, "", nil)
 	return rec
 }
 
-// executeWithTimeout 执行动作：节点子上下文取消/到期即返回错误，放弃后台 goroutine。
-func (e *Engine) executeWithTimeout(exec v1.Executor, act *v1.Act, async *ext.AsynCtx) (v1.Output, error) {
+// executeWithTimeout 强制超时执行：超时即返回错误，放弃后台 goroutine。
+func (e *Engine) executeWithTimeout(ctx v1.Context, exec v1.Executor, act *v1.Act, timeout time.Duration) (v1.Output, error) {
 	type result struct {
 		out v1.Output
 		err error
 	}
 	ch := make(chan result, 1)
 	go func() {
-		out, err := exec.Execute(async, *act)
+		out, err := exec.Execute(ctx, *act)
 		ch <- result{out: out, err: err}
 	}()
 
+	if timeout <= 0 {
+		r := <-ch
+		return r.out, r.err
+	}
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
 	select {
 	case r := <-ch:
 		return r.out, r.err
-	case <-async.Done():
-		return nil, async.Err()
+	case <-timer.C:
+		return nil, errors.New("action timeout")
 	}
 }
 
 func actName(act *v1.Act) v1.ActionName {
-	if act == nil {
+	if act == nil || act.Name == nil {
 		return ""
 	}
-	return v1.ActionName(act.Name)
+	return v1.ActionName(*act.Name)
 }
 
-func copyParams(p map[string]any) map[string]any {
+func copyParams(p *map[string]any) map[string]any {
 	if p == nil {
 		return nil
 	}
-	out := make(map[string]any, len(p))
-	for k, v := range p {
+	out := make(map[string]any, len(*p))
+	for k, v := range *p {
 		out[k] = v
 	}
 	return out
 }
 
-func parseDuration(p string) time.Duration {
-	if p == "" {
+func parseDuration(p *string) time.Duration {
+	if p == nil || *p == "" {
 		return 0
 	}
-	d, err := time.ParseDuration(p)
+	d, err := time.ParseDuration(*p)
 	if err != nil {
 		return 0
 	}

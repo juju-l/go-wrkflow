@@ -1,0 +1,20 @@
+# 极简示例：单 Stage → 单 Step → 单 Task，便于快速跑通解析与链路。
+apiVersion: v1
+kind: Flow
+metadata:
+  id: hello-flow
+  description: 最简演示流程
+  version: 1.0.0
+spec:
+  context:
+    name: world
+  stages:
+    - id: s1
+      steps:
+        - id: st1
+          tasks:
+            - id: t1
+              action:
+                - name: hello
+                  params:
+                    greeting: "Hello"

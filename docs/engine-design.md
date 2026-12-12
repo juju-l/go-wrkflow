@@ -92,8 +92,8 @@ flowchart LR
 
 ```
 internal/engine/
-├── engine.go      入口、依赖装配、v1.Engine 实现、Recover / Cancel / WaitInstance
-├── runner.go      stage / step / task 层级调度与节点超时判定
+├── engine.go      入口、依赖装配、v1.Engine 实现
+├── runner.go      stage / step / task 层级调度
 ├── action.go      动作执行、Retry / Timeout、ActRecord 写入
 ├── machine.go     状态迁移校验与推进
 ├── projector.go   Record → View 只读投影
@@ -104,13 +104,11 @@ internal/engine/
 
 | 时机 | 事件 | 写入记录 |
 |---|---|---|
-| 实例终结/挂起/恢复/终止 | Completed / Failed / Terminated / Suspended / Resumed（启动**不发** Started；InstanceTimeout 预留未发布） | InstanceRecord |
+| 实例创建/完成/失败/终止/超时 | InstanceStarted / Completed / Failed / Terminated / Timeout | InstanceRecord |
 | 节点状态变更 | NodePending / WaitingDepends / Running / Succeeded / Failed / Skipped / Suspended / Resumed / Timeout | NodeRecord |
-| 动作执行 | ActStarted / Succeeded / Failed / Skipped（ActTimeout 预留未发布，超时失败走 ActFailed；带 ActKind） | ActRecord |
+| 动作执行 | ActStarted / Succeeded / Failed / Skipped / Timeout（带 ActKind） | ActRecord |
 | 唤醒操作 | 执行事件 + `OpResume` 审计事件**双发** | 审计记录 |
 | 系统 | SystemStarted / Stopped / Unknown | — |
-
-> 注：`InstanceStarted / InstanceTimeout / ActTimeout` 常量已在 v1 定义，但当前发布路径未触发；接入方不应依赖这三类事件。
 
 - 状态变更只发一条事件；
 - Event.Host 标识多例并发下处理该实例的机器；
@@ -132,11 +130,8 @@ internal/engine/
 2. Before 失败 **中断 Main**（Before 为前置检查）。
 3. After **始终执行**，无论 Main 成败。
 4. 前置 Failed / Skipped → 后置 **Skipped**（方案 B）：后置未执行，不连带 Failed；实例整体仍按失败处理。
-5. Retry 作用域：**动作级**；Timeout 配置挂在节点 `ext.Timeout`，进入 Running 时派生子 `AsynCtx.WithTimeout` 承载，作用于该节点 Before/Main/After 动作链上的全部动作（`Act` 无独立 timeout 字段）；超时经 `child.Done()` 中途打断动作等待。
+5. Retry 作用域：**动作级**；Timeout 支持**动作级 / 节点级**。
 6. 节点 CostMS 只统计 Running 区间，不含挂起与等待依赖的空闲时间。
-7. 编排为**异步**：`Run` 先落 Running 实例并登记运行态后立即返回实例 ID，编排在后台 goroutine；`WaitInstance(id, timeout)` 阻塞等待终结，供 CLI / 测试 / 同步调用方使用。节点 child 超时/取消即打断等待，但底层动作 goroutine 不可强杀；实例级总 deadline 由根 `AsynCtx` 默认 72h 兜底（`WithInstanceTimeout` 可覆盖），到期自动取消。
-8. **进度可观察**：节点（Stage/Step/Task）进入执行时置 Running、回写仓储并发布 `NodeRunning`；动作开始/成功/失败分别发布 `ActStarted/ActSucceeded/ActFailed`。事件经总线推送 WS 订阅方，并同步入审计支持断线补发；REST 轮询详情也能读到 Running 节点。
-9. **持久化与续跑**：默认文件 JSON 仓储落盘实例/节点/动作/模板；模板启动由 `ImportTemplateDir` 扫描配置目录 `.yml/.yaml` 入库，`Recover()` 扫描非终态实例从断点续跑，模板按 ID+Version+Description 三键读回。已 Succeeded 子树跳过，Suspended 保持等待唤醒，中断节点重跑未完成部分（要求动作幂等）。`Cancel` 置 Failed + 原因并中断后台编排，终态不引入独立 Cancelled 状态。
 
 ## 10. 横切与入口实现现状
 
@@ -146,15 +141,11 @@ internal/engine/
 - **audit**：`Query` 支持按实例 ID、操作人、起止时间范围过滤；空条件不过滤。
 - **logger**：基于标准库 `log` 输出级别 + 结构化字段（key=value），后端可替换为 zap 等。
 
-### 入口（cmd，C/S 分离）
+### 入口（cmd）
 
-- **restapi（业务服务端）**：唯一持有 engine / bus / audit / repo / registry，对外提供三套接入面。启动扫描 `-config` 目录全部 `.yml/.yaml` 入库，`Recover()` 续跑未完成实例。
-  - REST 资源面：`POST /api/v1/instances`（body `{"templateId":"...","vars":{...}}`，按模板 ID 拉起，异步返回 `{"instanceId":"..."}`，实例 ID 为 UUID v4）；`GET /api/v1/templates`、`GET /api/v1/templates/{id}`（不存在 404）；`GET /api/v1/instances`（分页）、`GET /api/v1/instances/{id}`（不存在 404）。
-  - 控制面：`POST /api/v1/instances/{id}/resume`（body `{"nodeId":"..."}`）、`/pause`、`/terminate`（body `{"reason":"..."}`）。
-  - WS 推送面：gorilla/websocket，`GET /ws/events`；过滤 `instance` / `node` / `type`（逗号多类型）AND 关系；`since=<RFC3339>` 断线补发，先推 audit 历史再推实时；单写泵保证写安全，30s 心跳。
-  - CORS 默认全放行（`Allow-Origin: *`，预检 204）；预留 `Authenticator` 鉴权钩子，默认放行。
-- **cli（REST 客户端）**：不装配引擎/总线，经 HTTP 调 restapi；子命令覆盖模板/实例查询、`run` 创建并轮询、`resume/pause/terminate` 控制。轮询默认 1s 间隔、增量打印节点进度，到终态输出详情树；超时可配。
-- **wss（WS 客户端）**：极简静态服务，仅托管内置调试页；页面作为 WS 客户端连 restapi `/ws/events`，并可经 REST 创建实例。自身不持有引擎、总线或审计。
+- **cli**：`cli run <template.yaml>`，解析校验后拉起实例并打印节点/动作视图。
+- **restapi**：标准库 `net/http`，只读接口 `GET /api/v1/instances`、`GET /api/v1/instances/{id}`；不存在返回 404。CORS 默认全放行（`Allow-Origin: *`，预检 204）；预留 `Authenticator` 鉴权钩子，默认放行。
+- **wss**：gorilla/websocket 订阅总线推送，`GET /ws/events`。过滤条件 `instance` / `node` / `type`（逗号分隔多类型）为 AND 关系；`since=<RFC3339>` 触发断线补发，先从 audit 推历史再推实时。单写泵保证写安全，30s 心跳；预留 `Authenticator` 鉴权钩子，默认放行。
 
 ### 仍预留（待对齐后落地）
 

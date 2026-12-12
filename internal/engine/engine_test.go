@@ -6,8 +6,6 @@ import (
 	"time"
 
 	"vipex.cc/wkf/app/vipex.cc/wkf/v1"
-	"vipex.cc/wkf/internal/repository"
-	"vipex.cc/wkf/util/ext"
 )
 
 type fakeExec struct {
@@ -21,15 +19,13 @@ type fakeExec struct {
 
 func (f *fakeExec) Name() v1.ActionName     { return f.name }
 func (f *fakeExec) SetName(n v1.ActionName) { f.name = n }
-func (f *fakeExec) Execute(ctx *ext.AsynCtx, _ v1.Act) (v1.Output, error) {
+func (f *fakeExec) Execute(ctx v1.Context, _ v1.Act) (v1.Output, error) {
 	if f.delay > 0 {
 		time.Sleep(f.delay)
 	}
 	if f.readFrom != "" {
-		if v, ok := ctx.GetGlobal(string(f.readFrom)); ok {
-			if out, ok := v.(v1.Output); ok {
-				f.lastRead = out
-			}
+		if out, ok := ctx.NodeOutput(f.readFrom); ok {
+			f.lastRead = out
 		}
 	}
 	if f.runErr != nil {
@@ -106,24 +102,15 @@ func parseTpl(t *testing.T, e *Engine, yaml string) *v1.FlowTpl {
 	return tpl
 }
 
-// wait 阻塞等待异步编排结束，避免在实例尚未终结时断言状态。
-func wait(t *testing.T, e *Engine, id v1.InstanceID) {
-	t.Helper()
-	if err := e.WaitInstance(id, 5*time.Second); err != nil {
-		t.Fatalf("wait instance: %v", err)
-	}
-}
-
 func TestRunSuccess(t *testing.T) {
 	e := New()
-	e.registry.Register(&fakeExec{name: "validate", out: v1.Output{"ok": true}, delay: 5 * time.Millisecond})
+	e.registry.Register(&fakeExec{name: "validate", out: v1.Output{"ok": true}})
 
 	tpl := parseTpl(t, e, successTpl)
-	instID, err := e.Run(tpl, nil)
+	instID, err := e.Run(tpl, zeroContext{})
 	if err != nil {
 		t.Fatalf("run failed: %v", err)
 	}
-	wait(t, e, instID)
 
 	detail, err := e.GetInstance(instID)
 	if err != nil {
@@ -145,18 +132,12 @@ func TestRunSuccess(t *testing.T) {
 	if len(node.Acts) != 1 || node.Acts[0].Name != "validate" || node.Acts[0].Status != v1.ActSucceeded {
 		t.Fatalf("act record mismatch: %+v", node.Acts)
 	}
-	if node.CostMS <= 0 {
-		t.Fatalf("terminal node costMs should be filled, got %d", node.CostMS)
-	}
-	if node.IsResume {
-		t.Fatal("fresh node should not be resumed")
-	}
 }
 
-func findNodeView(nodes []v1.NodeView, id string) *v1.NodeView {
-	for i := range nodes {
-		if string(nodes[i].ID) == id {
-			return &nodes[i]
+func findNodeView(nodes []*v1.NodeView, id string) *v1.NodeView {
+	for _, n := range nodes {
+		if string(n.ID) == id {
+			return n
 		}
 	}
 	return nil
@@ -168,8 +149,7 @@ func TestDepSkipped(t *testing.T) {
 	e.registry.Register(&fakeExec{name: "failExec", runErr: v1.ErrNotFound})
 
 	tpl := parseTpl(t, e, depTpl)
-	instID, _ := e.Run(tpl, nil)
-	wait(t, e, instID)
+	instID, _ := e.Run(tpl, zeroContext{})
 
 	detail, _ := e.GetInstance(instID)
 	if detail.Status != v1.InstanceFailed {
@@ -193,8 +173,7 @@ func TestSuspendResume(t *testing.T) {
 	e.registry.Register(&fakeExec{name: "validate", out: v1.Output{}})
 
 	tpl := parseTpl(t, e, suspendTpl)
-	instID, _ := e.Run(tpl, nil)
-	wait(t, e, instID)
+	instID, _ := e.Run(tpl, zeroContext{})
 
 	detail, _ := e.GetInstance(instID)
 	if detail.Status != v1.InstanceSuspended {
@@ -222,8 +201,7 @@ func TestTerminate(t *testing.T) {
 	e.registry.Register(&fakeExec{name: "validate", out: v1.Output{}})
 
 	tpl := parseTpl(t, e, successTpl)
-	instID, _ := e.Run(tpl, nil)
-	wait(t, e, instID)
+	instID, _ := e.Run(tpl, zeroContext{})
 
 	if err := e.Terminate(instID, "manual stop"); err != nil {
 		t.Fatalf("terminate failed: %v", err)
@@ -242,8 +220,7 @@ func TestListInstances(t *testing.T) {
 	e.registry.Register(&fakeExec{name: "validate", out: v1.Output{}})
 
 	tpl := parseTpl(t, e, successTpl)
-	instID, _ := e.Run(tpl, nil)
-	wait(t, e, instID)
+	e.Run(tpl, zeroContext{})
 
 	page, err := e.ListInstances(v1.PageQuery{Page: 1, Size: 10})
 	if err != nil {
@@ -300,8 +277,7 @@ func TestActionTimeout(t *testing.T) {
 	e.registry.Register(&fakeExec{name: "slow", out: v1.Output{}, delay: 50 * time.Millisecond})
 
 	tpl := parseTpl(t, e, actionTimeoutTpl)
-	instID, _ := e.Run(tpl, nil)
-	wait(t, e, instID)
+	instID, _ := e.Run(tpl, zeroContext{})
 
 	detail, _ := e.GetInstance(instID)
 	node := findNodeView(detail.Nodes, "t1")
@@ -318,8 +294,7 @@ func TestNodeTimeout(t *testing.T) {
 	e.registry.Register(&fakeExec{name: "slow", out: v1.Output{}, delay: 30 * time.Millisecond})
 
 	tpl := parseTpl(t, e, nodeTimeoutTpl)
-	instID, _ := e.Run(tpl, nil)
-	wait(t, e, instID)
+	instID, _ := e.Run(tpl, zeroContext{})
 
 	detail, _ := e.GetInstance(instID)
 	node := findNodeView(detail.Nodes, "t1")
@@ -328,80 +303,6 @@ func TestNodeTimeout(t *testing.T) {
 	}
 	if node.Err != "node timeout" {
 		t.Fatalf("node timeout err mismatch: %q", node.Err)
-	}
-}
-
-const stageTimeoutTpl = `
-apiVersion: v1
-kind: Flow
-metadata:
-  id: flow-ts1
-  description: Stage 超时
-  version: 1.0.0
-spec:
-  stages:
-    - id: s1
-      timeout: 10ms
-      steps:
-        - id: st1
-          tasks:
-            - id: t1
-              action:
-                - name: slow
-`
-
-const stepTimeoutTpl = `
-apiVersion: v1
-kind: Flow
-metadata:
-  id: flow-ts2
-  description: Step 超时
-  version: 1.0.0
-spec:
-  stages:
-    - id: s1
-      steps:
-        - id: st1
-          timeout: 10ms
-          tasks:
-            - id: t1
-              action:
-                - name: slow
-`
-
-func TestStageTimeout(t *testing.T) {
-	e := New()
-	e.registry.Register(&fakeExec{name: "slow", out: v1.Output{}, delay: 50 * time.Millisecond})
-
-	tpl := parseTpl(t, e, stageTimeoutTpl)
-	instID, _ := e.Run(tpl, nil)
-	wait(t, e, instID)
-
-	detail, _ := e.GetInstance(instID)
-	stage := findNodeView(detail.Nodes, "s1")
-	if stage == nil || stage.Status != v1.NodeFailed {
-		t.Fatalf("stage should be Failed, got %+v", stage)
-	}
-	if stage.Err != "node timeout" {
-		t.Fatalf("stage err mismatch: %q", stage.Err)
-	}
-}
-
-func TestStepTimeout(t *testing.T) {
-	e := New()
-	e.registry.Register(&fakeExec{name: "slow", out: v1.Output{}, delay: 50 * time.Millisecond})
-
-	tpl := parseTpl(t, e, stepTimeoutTpl)
-	instID, _ := e.Run(tpl, nil)
-	wait(t, e, instID)
-
-	detail, _ := e.GetInstance(instID)
-	step := findNodeView(detail.Nodes, "st1")
-	if step == nil || step.Status != v1.NodeFailed {
-		t.Fatalf("step should be Failed, got %+v", step)
-	}
-	if step.Err != "node timeout" {
-		t.Fatalf("step err mismatch: %q", step.Err)
 	}
 }
 
@@ -429,8 +330,7 @@ func TestStageSuspend(t *testing.T) {
 	e.registry.Register(&fakeExec{name: "validate", out: v1.Output{}})
 
 	tpl := parseTpl(t, e, stageSuspendTpl)
-	instID, _ := e.Run(tpl, nil)
-	wait(t, e, instID)
+	instID, _ := e.Run(tpl, zeroContext{})
 
 	detail, _ := e.GetInstance(instID)
 	stage := findNodeView(detail.Nodes, "s1")
@@ -470,8 +370,7 @@ func TestStageResumeSubtree(t *testing.T) {
 	e.registry.Register(&fakeExec{name: "validate", out: v1.Output{}})
 
 	tpl := parseTpl(t, e, stageResumeTpl)
-	instID, _ := e.Run(tpl, nil)
-	wait(t, e, instID)
+	instID, _ := e.Run(tpl, zeroContext{})
 
 	if err := e.Resume(instID, "s1"); err != nil {
 		t.Fatalf("resume stage failed: %v", err)
@@ -500,10 +399,8 @@ func TestListTotal(t *testing.T) {
 	e.registry.Register(&fakeExec{name: "validate", out: v1.Output{}})
 
 	tpl := parseTpl(t, e, successTpl)
-	instID1, _ := e.Run(tpl, nil)
-	wait(t, e, instID1)
-	instID2, _ := e.Run(tpl, nil)
-	wait(t, e, instID2)
+	e.Run(tpl, zeroContext{})
+	e.Run(tpl, zeroContext{})
 
 	page, err := e.ListInstances(v1.PageQuery{Page: 1, Size: 10})
 	if err != nil {
@@ -546,8 +443,7 @@ func TestCrossNodeOutput(t *testing.T) {
 	e.registry.Register(consumer)
 
 	tpl := parseTpl(t, e, crossOutputTpl)
-	instID, _ := e.Run(tpl, nil)
-	wait(t, e, instID)
+	instID, _ := e.Run(tpl, zeroContext{})
 
 	detail, _ := e.GetInstance(instID)
 	if detail.Status != v1.InstanceCompleted {
@@ -558,179 +454,7 @@ func TestCrossNodeOutput(t *testing.T) {
 	}
 }
 
-// TestProgressEvents 长流程中途可观察：节点进入 Running 与动作开始/成功事件必须实时推送。
-func TestProgressEvents(t *testing.T) {
-	e := New()
-	e.registry.Register(&fakeExec{name: "validate", out: v1.Output{}})
-
-	ch := make(chan *v1.Event, 64)
-	sub := e.bus.Subscribe(ch)
-	defer e.bus.Unsubscribe(sub)
-
-	tpl := parseTpl(t, e, successTpl)
-	instID, _ := e.Run(tpl, nil)
-	wait(t, e, instID)
-
-	var events []*v1.Event
-drain:
-	for {
-		select {
-		case evt := <-ch:
-			events = append(events, evt)
-		default:
-			break drain
-		}
-	}
-
-	hasType := func(typ v1.EventType) bool {
-		for _, evt := range events {
-			if evt.Type == typ {
-				return true
-			}
-		}
-		return false
-	}
-	if !hasType(v1.EventNodeRunning) {
-		t.Fatalf("should publish NodeRunning progress event, got %d events", len(events))
-	}
-	if !hasType(v1.EventActStarted) {
-		t.Fatal("should publish ActStarted event")
-	}
-	if !hasType(v1.EventActSucceeded) {
-		t.Fatal("should publish ActSucceeded event")
-	}
-
-	runningNodes := map[v1.NodeID]int{}
-	startedIdx, succeededIdx := -1, -1
-	for i, evt := range events {
-		if evt.Type == v1.EventNodeRunning {
-			runningNodes[evt.NodeID]++
-		}
-		if evt.Type == v1.EventActStarted {
-			startedIdx = i
-		}
-		if evt.Type == v1.EventActSucceeded {
-			succeededIdx = i
-		}
-	}
-	for _, nid := range []v1.NodeID{"s1", "st1", "t1"} {
-		if runningNodes[nid] != 1 {
-			t.Fatalf("node %s should enter Running once, got %d", nid, runningNodes[nid])
-		}
-	}
-	if startedIdx < 0 || succeededIdx < 0 || startedIdx >= succeededIdx {
-		t.Fatalf("ActStarted should precede ActSucceeded: started=%d succeeded=%d", startedIdx, succeededIdx)
-	}
-}
-
-// TestRecoverResumesInterruptedInstance 模拟进程重启：中断在 Running 的实例经 Recover 从断点续跑，
-// 已 Succeeded 的 Task 不重跑，中断 Task 重跑到成功，实例最终 Completed。
-func TestRecoverResumesInterruptedInstance(t *testing.T) {
-	dir := t.TempDir()
-	repo, err := repository.NewFile(dir)
-	if err != nil {
-		t.Fatalf("new file repo: %v", err)
-	}
-
-	producer := &fakeExec{name: "producer", out: v1.Output{"value": "hello"}}
-	consumer := &fakeExec{name: "consumer", readFrom: "t1"}
-
-	// 模板按三键落库，供 Recover 读回解析。
-	if err := repo.SaveTemplate(&v1.TemplateRecord{
-		ID:          "flow-x1",
-		APIVersion:  "v1",
-		Version:     "1.0.0",
-		Description: "跨节点输出",
-		Content:     crossOutputTpl,
-	}); err != nil {
-		t.Fatalf("save template: %v", err)
-	}
-
-	// 构造中断实例：t1 已成功，t2 中断在 Running；父 Stage/Step 同为 Running。
-	inst := &v1.InstanceRecord{
-		ID:              "inst-1",
-		TemplateID:      "flow-x1",
-		TemplateVersion: "1.0.0",
-		Description:     "跨节点输出",
-		Status:          v1.InstanceRunning,
-		Vars:            map[string]any{},
-		Nodes: []*v1.NodeRecord{
-			{InstanceID: "inst-1", ID: "s1", Level: v1.LevelStage, Status: v1.NodeRunning},
-			{InstanceID: "inst-1", ID: "st1", Level: v1.LevelStep, Status: v1.NodeRunning},
-			{InstanceID: "inst-1", ID: "t1", Level: v1.LevelTask, Status: v1.NodeSucceeded, Output: producer.out},
-			{InstanceID: "inst-1", ID: "t2", Level: v1.LevelTask, Status: v1.NodeRunning},
-		},
-	}
-	if err := repo.SaveInstance(inst); err != nil {
-		t.Fatalf("save instance: %v", err)
-	}
-
-	// 模拟重启：新引擎实例复用同一仓储，执行器重新注册后执行 Recover。
-	e := New(WithRepository(repo))
-	e.registry.Register(producer)
-	e.registry.Register(consumer)
-	if err := e.Recover(); err != nil {
-		t.Fatalf("recover: %v", err)
-	}
-	wait(t, e, inst.ID)
-
-	detail, _ := e.GetInstance(inst.ID)
-	if detail.Status != v1.InstanceCompleted {
-		t.Fatalf("instance should be Completed, got %s", detail.Status)
-	}
-	t1 := findNodeView(detail.Nodes, "t1")
-	if t1 == nil || t1.Status != v1.NodeSucceeded {
-		t.Fatalf("t1 should stay Succeeded, got %+v", t1)
-	}
-	if t1.Output["value"] != "hello" {
-		t.Fatalf("t1 output should be preserved, got %+v", t1.Output)
-	}
-	t2 := findNodeView(detail.Nodes, "t2")
-	if t2 == nil || t2.Status != v1.NodeSucceeded {
-		t.Fatalf("t2 should resume to Succeeded, got %+v", t2)
-	}
-	if consumer.lastRead == nil || consumer.lastRead["value"] != "hello" {
-		t.Fatalf("consumer should read t1 output after resume, got %+v", consumer.lastRead)
-	}
-}
-
-// TestCancelNotFound 取消不存在实例应返回 ErrNotFound。
-func TestCancelNotFound(t *testing.T) {
-	e := New()
-	if err := e.Cancel("inst-x", "placeholder"); err != v1.ErrNotFound {
-		t.Fatalf("expected ErrNotFound, got %v", err)
-	}
-}
-
-// TestRunPersistsTemplate Run 后模板按三键落库，Content 保留原始 YAML，供重启恢复读回。
-func TestRunPersistsTemplate(t *testing.T) {
-	dir := t.TempDir()
-	repo, err := repository.NewFile(dir)
-	if err != nil {
-		t.Fatalf("new file repo: %v", err)
-	}
-	e := New(WithRepository(repo))
-	e.registry.Register(&fakeExec{name: "validate", out: v1.Output{"ok": true}})
-	tpl := parseTpl(t, e, successTpl)
-	instID, err := e.Run(tpl, nil)
-	if err != nil {
-		t.Fatalf("run: %v", err)
-	}
-	wait(t, e, instID)
-
-	rec, err := repo.LoadTemplate("flow-a", "1.0.0", "测试流程")
-	if err != nil {
-		t.Fatalf("load template: %v", err)
-	}
-	if rec.Content == "" {
-		t.Fatal("template Content should be persisted")
-	}
-	if !strings.Contains(rec.Content, "flow-a") {
-		t.Fatalf("content mismatch: %s", rec.Content)
-	}
-}
-
-func countNodes(nodes []v1.NodeView, id string) int {
+func countNodes(nodes []*v1.NodeView, id string) int {
 	n := 0
 	for _, node := range nodes {
 		if string(node.ID) == id {
@@ -738,75 +462,4 @@ func countNodes(nodes []v1.NodeView, id string) int {
 		}
 	}
 	return n
-}
-
-// TestInstanceTimeout 实例级总超时兜底：动作持续时间超过实例超时后，实例与节点应转为 Failed。
-func TestInstanceTimeout(t *testing.T) {
-	e := New(WithInstanceTimeout(100 * time.Millisecond))
-	e.registry.Register(&fakeExec{name: "validate", delay: 600 * time.Millisecond})
-
-	tpl := parseTpl(t, e, successTpl)
-	instID, _ := e.Run(tpl, nil)
-	wait(t, e, instID)
-
-	detail, err := e.GetInstance(instID)
-	if err != nil {
-		t.Fatalf("get instance: %v", err)
-	}
-	if detail.Status != v1.InstanceFailed {
-		t.Fatalf("instance should be Failed, got %s", detail.Status)
-	}
-	if !strings.Contains(detail.Reason, "deadline") {
-		t.Fatalf("timeout reason should be filled, got %q", detail.Reason)
-	}
-	node := findNodeView(detail.Nodes, "t1")
-	if node == nil || node.Status != v1.NodeFailed {
-		t.Fatalf("t1 should be Failed, got %+v", node)
-	}
-}
-
-// TestInstanceCancel 主动取消实例：编排中断，节点与实例转为 Failed，原因记为传入 reason。
-func TestInstanceCancel(t *testing.T) {
-	e := New()
-	e.registry.Register(&fakeExec{name: "validate", delay: 500 * time.Millisecond})
-
-	tpl := parseTpl(t, e, successTpl)
-	instID, _ := e.Run(tpl, nil)
-
-	// 等待编排进入动作执行阶段，再经引擎方法主动取消。
-	time.Sleep(50 * time.Millisecond)
-	if err := e.Cancel(instID, "manual cancel: test"); err != nil {
-		t.Fatalf("cancel failed: %v", err)
-	}
-
-	wait(t, e, instID)
-	detail, _ := e.GetInstance(instID)
-	if detail.Status != v1.InstanceFailed {
-		t.Fatalf("instance should be Failed, got %s", detail.Status)
-	}
-	if detail.Reason != "manual cancel: test" {
-		t.Fatalf("reason mismatch: %q", detail.Reason)
-	}
-	node := findNodeView(detail.Nodes, "t1")
-	if node == nil || node.Status != v1.NodeFailed {
-		t.Fatalf("t1 should be Failed, got %+v", node)
-	}
-}
-
-// TestInstanceCancelTerminal 终态实例再次取消应幂等返回，不改写原因。
-func TestInstanceCancelTerminal(t *testing.T) {
-	e := New()
-	e.registry.Register(&fakeExec{name: "validate", out: v1.Output{}})
-
-	tpl := parseTpl(t, e, successTpl)
-	instID, _ := e.Run(tpl, nil)
-	wait(t, e, instID)
-
-	if err := e.Cancel(instID, "should not apply"); err != nil {
-		t.Fatalf("cancel terminal failed: %v", err)
-	}
-	detail, _ := e.GetInstance(instID)
-	if detail.Status != v1.InstanceCompleted {
-		t.Fatalf("instance should remain Completed, got %s", detail.Status)
-	}
 }

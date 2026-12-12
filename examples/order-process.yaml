@@ -1,0 +1,67 @@
+# 订单处理演示流程（FlowTpl 示例）
+# 覆盖：层级 Stage→Step→Task、Depends 拓扑、Before/Main/After 动作链、
+# 重试、超时、输入/输出声明、动作参数、挂起等待唤醒。
+# 说明：示例中的动作名（check-stock 等）需由业务侧在执行器注册表注册；
+# 未注册的动作在运行时会如实记为 Failed，模板本身可通过解析校验。
+apiVersion: v1
+kind: Flow
+metadata:
+  id: order-process
+  description: 订单处理演示流程
+  version: 1.0.0
+spec:
+  context:
+    orderId: "ORD-1001"
+    channel: online
+  stages:
+    - id: validate
+      description: 校验与库存预占
+      steps:
+        - id: check
+          description: 前置校验与锁定
+          tasks:
+            - id: check-stock
+              description: 校验库存
+              input:
+                sku: "A-100"
+              beforeAct:
+                - name: log-start
+                  params:
+                    step: check-stock
+              action:
+                - name: check-stock
+                  params:
+                    quantity: 1
+              afterAct:
+                - name: log-end
+            - id: lock-stock
+              description: 锁定库存并领券
+              depends: [check-stock]
+              action:
+                - name: lock-stock
+                - name: reserve-coupon
+              retry:
+                count: 2
+                interval: 500ms
+              timeout: 2s
+            - id: create-order
+              description: 创建订单
+              depends: [lock-stock]
+              output:
+                orderId: ""
+              action:
+                - name: create-order
+              timeout: 3s
+    - id: fulfill
+      description: 履约（挂起待人工确认发货）
+      steps:
+        - id: ship
+          description: 发货确认
+          tasks:
+            - id: confirm-ship
+              description: 人工确认后发货
+              isSuspend: true
+              action:
+                - name: ship-order
+                  params:
+                    carrier: express

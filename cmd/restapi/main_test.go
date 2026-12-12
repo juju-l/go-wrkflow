@@ -5,11 +5,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"vipex.cc/wkf/app/vipex.cc/wkf/v1"
 	"vipex.cc/wkf/internal/engine"
@@ -33,24 +30,11 @@ spec:
                 - name: noop
 `
 
-// importDemoTemplate 把 demoYaml 写入临时目录并导入引擎仓储，返回模板 ID。
-func importDemoTemplate(t *testing.T, e *engine.Engine) string {
-	t.Helper()
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "flow.yaml"), []byte(demoYaml), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.ImportTemplateDir(dir); err != nil {
-		t.Fatal(err)
-	}
-	return "flow-demo"
-}
-
 func newMux() http.Handler {
 	e := engine.New()
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/instances", listInstances(e))
-	mux.HandleFunc("GET /api/v1/instances/{id}", getInstance(e))
+	mux.HandleFunc("GET /api/v1/instances/", getInstance(e))
 	return mux
 }
 
@@ -60,10 +44,7 @@ func TestListInstances(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	instID, _ := e.Run(tpl, nil)
-	if err := e.WaitInstance(instID, 5*time.Second); err != nil {
-		t.Fatalf("wait: %v", err)
-	}
+	e.Run(tpl, nil)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/instances", listInstances(e))
@@ -86,7 +67,7 @@ func TestListInstances(t *testing.T) {
 
 func TestGetInstanceNotFound(t *testing.T) {
 	mux := newMux()
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/instances/00000000-0000-4000-8000-000000000099", nil)
+	req := httptest.NewRequest("GET", "/api/v1/instances/inst-999", nil)
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
 
@@ -99,14 +80,11 @@ func TestGetInstanceOK(t *testing.T) {
 	e := engine.New()
 	tpl, _ := e.ParseTemplate(strings.NewReader(demoYaml))
 	instID, _ := e.Run(tpl, nil)
-	if err := e.WaitInstance(instID, 5*time.Second); err != nil {
-		t.Fatalf("wait: %v", err)
-	}
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/v1/instances/{id}", getInstance(e))
+	mux.HandleFunc("GET /api/v1/instances/", getInstance(e))
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/instances/"+string(instID), nil)
+	req := httptest.NewRequest("GET", "/api/v1/instances/"+string(instID), nil)
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
 
@@ -122,116 +100,13 @@ func TestGetInstanceOK(t *testing.T) {
 	}
 }
 
-func TestCreateInstance(t *testing.T) {
-	e := engine.New()
-	tplID := importDemoTemplate(t, e)
-
-	mux := http.NewServeMux()
-	mux.HandleFunc("POST /api/v1/instances", createInstance(e))
-
-	body := `{"templateId":"` + tplID + `"}`
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/instances", strings.NewReader(body))
-	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
-	}
-	var resp struct {
-		InstanceID string `json:"instanceId"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	if resp.InstanceID == "" {
-		t.Fatal("instanceId should not be empty")
-	}
-	if err := e.WaitInstance(v1.InstanceID(resp.InstanceID), 5*time.Second); err != nil {
-		t.Fatalf("wait: %v", err)
-	}
-}
-
-func TestCreateInstance_MissingTemplateID(t *testing.T) {
-	e := engine.New()
-	mux := http.NewServeMux()
-	mux.HandleFunc("POST /api/v1/instances", createInstance(e))
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/instances", strings.NewReader(`{}`))
-	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusInternalServerError {
-		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
-	}
-}
-
-func TestListTemplates(t *testing.T) {
-	e := engine.New()
-	tplID := importDemoTemplate(t, e)
-
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/v1/templates", listTemplates(e))
-
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/templates", nil)
-	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
-	}
-	var list []v1.TemplateView
-	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	if len(list) != 1 || list[0].ID != v1.TemplateID(tplID) {
-		t.Fatalf("template list mismatch: %+v", list)
-	}
-}
-
-func TestGetTemplateOK(t *testing.T) {
-	e := engine.New()
-	tplID := importDemoTemplate(t, e)
-
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/v1/templates/{id}", getTemplate(e))
-
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/templates/"+tplID, nil)
-	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
-	}
-	var detail v1.TemplateDetailView
-	if err := json.Unmarshal(rec.Body.Bytes(), &detail); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	if detail.ID != v1.TemplateID(tplID) || detail.Content == "" {
-		t.Fatalf("template detail mismatch: %+v", detail)
-	}
-}
-
-func TestGetTemplateNotFound(t *testing.T) {
-	e := engine.New()
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/v1/templates/{id}", getTemplate(e))
-
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/templates/nope", nil)
-	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
-	}
-}
-
 func TestAuthReject(t *testing.T) {
 	e := engine.New()
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/instances", listInstances(e))
 	h := authMiddleware(func(r *http.Request) error { return errors.New("deny") }, mux)
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/instances", nil)
+	req := httptest.NewRequest("GET", "/api/v1/instances", nil)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 
