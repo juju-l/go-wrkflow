@@ -1,26 +1,12 @@
-# cli REST 客户端
+# cli 命令行入口
 
-纯命令行客户端，不装配引擎、总线或仓储；经 HTTP 调用 restapi 服务端，代替 curl / 浏览器完成查询、创建与控制操作。
-
-## 全局参数
-
-- `--server <url>`：restapi 基础地址，默认 `http://127.0.0.1:8080`；可置于子命令前后（如 `cli --server <url> templates ls` 或 `cli templates ls --server <url>`）。
-
-## 子命令
+标准库实现，无外部依赖。
 
 ```
-cli templates ls                                  # 模板列表
-cli templates get <id>                            # 模板详情
-cli instances ls [--page N --size N]              # 实例分页列表
-cli instances get <id>                            # 实例详情（节点/动作树）
-cli run --template <id> [--vars k=v,...] [--timeout 5m] [--no-wait]
-cli resume <id> --node <nodeId>                   # 恢复挂起节点
-cli pause <id>                                    # 挂起实例
-cli terminate <id> [--reason ...]                 # 终止实例
+cli run <template.yaml>
 ```
 
-## 轮询行为
+读取模板 → 解析校验 → 异步拉起实例 → 订阅总线实时滚动打印节点 Running 与动作进度 → `WaitInstance` 阻塞等待编排终结 → 打印实例与节点/动作视图。
+业务执行器需通过 engine 选项注册；未注册的动作如实记为 Failed。内置示例执行器（含 `sleep` 延时动作）由 `cmd/demoexec` 统一注册，供 CLI / REST / WS demo 复用。
 
-`run` 创建实例后默认轮询实例详情：间隔 1s，仅打印状态发生变化的节点行；进入终态（Completed / Failed / Terminated / Suspended）后输出完整详情树。`--timeout` 控制最大等待时长，超时返回错误；`--no-wait` 只创建并返回实例 ID，不轮询。
-
-> cli 是客户端，必须先启动 restapi；模板由服务端扫描 `-config` 目录入库，cli 不上传本地模板文件。
+> CLI 使用内存仓储，单次命令跑完即退出，不参与进程重启断点续跑；持久化与 `Recover()` 续跑由 REST / WS 入口（文件 JSON 仓储）提供。

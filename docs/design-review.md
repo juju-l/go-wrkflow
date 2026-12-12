@@ -21,12 +21,7 @@
 ### 1.1 代码结构
 
 ```
-app/vipex.cc/wkf/v1/   单包文件级拆分（不含实现）
-  contract.go      行为契约：Engine/Executor/Registry/Subscription/Repository
-  cross.go         横切抽象：EventBus/Event/AuditLogger/Logger/事件常量/错误变量
-  model.go         领域模型：FlowTpl/Stage/Step/Task/Ext/Retry/Meta/Act/Output + 标识符 + 状态枚举
-  persistence.go   记录结构与查询：InstanceRecord/NodeRecord/ActRecord/TemplateRecord/InstanceQuery
-  view.go          只读投影：Instance/Node/Act/Template View + PageQuery/PageResult
+app/vipex.cc/wkf/v1/   模型 · 契约接口 · 记录 · 视图 · 横切抽象（不含实现）
 internal/
   parser/      模板解析与校验
   executor/    执行器注册表
@@ -37,13 +32,13 @@ internal/
   runtime/     实例运行时态（内存登记表）
   engine/      核心调度器
   scheduler/   定时触发占位（未实现）
-cmd/restapi|cli|wss/  服务端(restapi)与客户端(cli/wss)入口；执行器注册表为空，业务侧注入自有 Executor
+cmd/cli|restapi|wss|demoexec/  入口与示例执行器
 ```
 
 ### 1.2 测试现状
 
-- `go vet ./...`、`go build ./...`、`go test ./...` 当前通过；WS 服务端原偶发 flaky（测试发布早于总线订阅登记的时序窗口）已通过测试内同步订阅就绪修复，`-race` 批量复跑稳定。
-- 覆盖：成功路径、依赖跳过、挂起/恢复、终止、动作/节点/Stage/Step 超时、跨节点输出、进度事件顺序、仓储过滤分页、审计过滤、总线丢弃、文件仓储重载、中断实例续跑、Cancel 取消。
+- `go vet ./...`、`go build ./...`、`go test ./...` 当前通过；`cmd/wss` 存在一条偶发 flaky（事件缓冲/慢订阅竞态），重复跑稳定通过。
+- 覆盖：成功路径、依赖跳过、挂起/恢复、终止、动作/节点/Stage/Step 超时、跨节点输出、进度事件顺序、仓储过滤分页、审计过滤、总线丢弃、文件仓储重载、中断实例续跑、Cancel 占位。
 
 ## 2. 架构分层评审
 
@@ -52,25 +47,13 @@ cmd/restapi|cli|wss/  服务端(restapi)与客户端(cli/wss)入口；执行器�
 - **依赖倒置落地**：`Repository` / `EventBus` / `AuditLogger` / `Logger` / `Registry` 均在 v1 定义契约，internal 提供实现；入口通过 Option 注入，替换后端不影响编排。
 - **Record / View 分离**：记录结构给仓储实现者，只读投影给调用方，`Record → View` 映射由 internal 完成，避免内部可变状态外泄。
 - **职责内聚**：parser（解析校验）、executor（注册表）、repository（持久化）、eventbus（扇出）、audit（留痕）、runtime（运行时态）、engine（装配编排）分包边界清楚。
-- **可替换性**：文件仓储可后续换 DB/Redis；执行器经注册表注入，业务侧可替换为自有实现。
-
-#### 2.1.1 三层切片元素选型约定
-
-模板模型、Record、View 三层的切片元素采用不同选型，选型依据是数据可变性与共享方式，避免一刀切：
-
-| 层 | 代表结构 | 切片元素 | 选型理由 |
-| --- | --- | --- | --- |
-| 模板模型（输入反序列化） | `FlowTpl / Stage / Step / Task / Act` | 值（`[]Stage`、`[]Act`、`[]string`…） | 模板由服务端配置目录加载，运行期不可变；值类型拷贝语义简单，避免共享指针带来的误修改困惑 |
-| Record（运行态可变共享） | `InstanceRecord / NodeRecord / ActRecord` | 指针（`[]*NodeRecord`、`[]*ActRecord`） | 承载原地更新与仓储句柄；若值化会产生副本，导致后台编排、查询与仓储视图之间状态不一致 |
-| View（只读投影） | `InstanceDetailView / NodeView / ActView / InstanceView` | 值（`[]NodeView`、`[]ActView`、`[]InstanceView`） | 只读快照，元素为值；详情/分页本体仍保留指针（`*InstanceDetailView`、`*TemplateDetailView`、`*PageResult`），避免整表大对象拷贝 |
-
-说明：Record 层现存的指针共享并发隐患（见 [4.1](#41-当前实现模型)）与切片元素选型是两件事，指针切片本身不引入新的竞态；反之把 Record 改为值切片会加剧副本不一致。后续若加固 Record 并发，应走"仓储保存时拷贝记录 + 实例记录加锁"路径，而非值化切片。
+- **可替换性**：文件仓储可后续换 DB/Redis；示例执行器经注册表注入，业务侧可替换为自有实现。
 
 ### 2.2 问题
 
-- **v1 引擎接口与实现部分不同步**：`v1.Engine` 接口已声明 `ParseTemplate / Run / ImportTemplateDir / RunByTemplateID / Resume / Pause / Terminate / GetInstance / ListInstances / ListTemplates / GetTemplate`；但实现上的 `Recover`、`Cancel`、`WaitInstance` 仍未进接口，调用方依赖具体 `*engine.Engine` 才能用恢复/取消/等待能力。
+- **v1 引擎接口与实现不同步**：`v1.Engine` 接口只声明 `ParseTemplate / Run / Resume / Pause / Terminate / GetInstance / ListInstances`，但实现上的 `Recover`、`Cancel`、`WaitInstance` 未进接口。调用方依赖具体 `*engine.Engine` 才能用恢复/等待能力，契约层不完整。
 - **运行态与持久态边界偏薄**：`runtime.Store` 纯内存，重启后丢失；同进程 `Resume` 依赖内存运行态，重启后只能走 `Recover` 续跑，两条恢复路径的边界未在接口/文档上讲清。
-- **空脚手架残留**：`internal/scheduler` 为占位；`app/.../v2 v3` 仅 `.gitkeep` 预留。`config/` 存放模板配置（启动扫描入库），`util/` 含 `ext`（AsynCtx）与 `id`（UUID v4）。`openapiv3.yml`、`CHANGE-LOG`、`CI-JENKINS` 实际不存在（早期记录已更正）；需明确预留目录用途或清理。
+- **空脚手架包残留**：`internal/scheduler` 为占位；`app/.../v2 v3`、`openapiv3.yml`、`CHANGE-LOG`、`CI-JENKINS` 为空占位（本地包内），需明确是预留还是清理。
 
 ## 3. 设计文档完备度评审
 
@@ -85,27 +68,25 @@ cmd/restapi|cli|wss/  服务端(restapi)与客户端(cli/wss)入口；执行器�
 ### 3.2 文档缺口
 
 1. **缺系统总览 / 数据模型 / API 契约文档**：`openapiv3.yml` 为空；实例/节点/动作记录字段、状态流转、事件契约、REST/WS 端点未在一处集中描述。
-2. **异步模型专节（已补）**：goroutine 生命周期、`WaitInstance` 等待语义、并发登记、运行态内存边界、重启行为已系统整理至 `docs/async-lifecycle.md`。
-3. **持久化与恢复专节（已补）**：文件目录布局、三键定位、`Recover` 跳过/重跑规则、幂等前提与仓储格式、恢复流程图已整理至 `docs/recovery-persistence.md`。
+2. **异步模型缺专节**：goroutine 生命周期、`WaitInstance` 等待语义、并发登记、运行态内存边界、重启行为散落在 README 与代码，设计文档未系统描述。
+3. **持久化与恢复语义未单独成节**：文件目录布局、三键定位、`Recover` 跳过/重跑规则、幂等前提只在 README 简述；`engine-design.md` 决策点补了条目，但无仓储格式与恢复流程图。
 4. **部署/运维文档缺失**：数据目录备份与损坏处理、证书接入、并发规模、日志后端接入、监控指标（事件丢弃数、在跑实例数、耗时）均未成文。
 
-### 3.3 文档滞后点（已同步代码）
+### 3.3 文档滞后点（需同步代码）
 
-> 以下滞后点已在 README / engine-design 中修正，记录当前口径备查。
-
-- 目录结构：移除不存在的 `entry.go`、`openapiv3.yml`、`config/`、`util/`；v2/v3 仅 `.gitkeep` 占位；repository 标注为内存 + 文件 JSON；待落地清单已按实际进度重写为"已落地 / 待落地"。
-- 超时配置：`Act` 无独立 timeout 字段，动作链复用所属节点 `ext.Timeout`；动作超时失败走 `EventActFailed`，`EventActTimeout` 预留未发布。
-- restapi 服务端：提供 `POST /api/v1/instances` 创建实例（异步返回 instanceId）及 resume/pause/terminate 控制路由；REST 与 WS 同进程共享同一引擎与总线。cli/wss 为客户端，经 REST/WS 接入，不装配引擎。
-- 实例事件：启动不发 `InstanceStarted`，仅挂起/恢复/终止/终结汇总时发布；`InstanceStarted / InstanceTimeout / ActTimeout` 常量已定义但发布路径未触发，接入方不应依赖。
+- README 目录结构仍列 `entry.go`、`v2/v3`、`openapiv3.yml` 等占位；`待落地顺序` 清单与实际进度不符（多数已落地）。
+- 超时表写动作配置为 `action[].timeout`，但 `Act` 结构无独立 timeout 字段，动作实际复用所属节点 `ext.Timeout`。
+- `engine-design.md` 第 10 节 restapi 描述为"只读接口"，实际已提供 `POST /api/v1/instances` 创建实例。
+- 事件起始：实例启动时未发 `InstanceStarted`，只在终结时发终态事件；文档"进度事件"表未说明这一点。
 
 ## 4. 异步处理评审
 
 ### 4.1 当前实现模型
 
-- `Run(tpl, vars)`：先落库 `Running` 实例（实例 ID 为 UUID v4）→ `runtime.Put` 登记运行态（含 `done` 通道）→ **立即返回实例 ID**；编排跑在后台 goroutine。
+- `Run(tpl, ctx)`：先落库 `Running` 实例 → `runtime.Put` 登记运行态（含 `done` 通道）→ **立即返回实例 ID**；编排跑在后台 goroutine。
 - 后台 goroutine：逐 Stage 调度，每个 Stage 完成后回写实例；全部结束后汇总终态、落库、发布实例终态事件、`close(done)`。
 - `WaitInstance(id, timeout)`：阻塞等待 `done` 通道关闭，超时返回 error，供 CLI/测试/同步调用方使用。
-- 并发登记：`runtime.Store` 读写锁；事件序号 `eventSeq` 加锁；仓储 map 加锁；事件总线读锁扇出。
+- 并发登记：`runtime.Store` 读写锁；实例序号 `instSeq` 加锁；仓储 map 加锁；事件总线读锁扇出。
 
 ### 4.2 正确性核对
 
@@ -124,7 +105,7 @@ cmd/restapi|cli|wss/  服务端(restapi)与客户端(cli/wss)入口；执行器�
 2. **指针级共享隐患**：后台 goroutine 直接改 map 内实例指针的状态/节点/动作，查询路径读同一指针快照；当前测试未覆盖并发查询，`-race` 暂未触发，建议仓储保存时拷贝实例记录，或在实例记录上加独立锁，并补并发竞态用例。
 3. **进程退出无收尾**：无信号处理（SIGTERM/SIGINT）停止接收新实例、等待在跑实例或标记待恢复；直接退出后中断态靠文件仓储 + `Recover` 恢复。
 4. **后台 goroutine 不可强杀**：Go 无法中途终止 goroutine；超时/取消只能等动作返回，底层动作可能继续跑到结束。
-5. **终态取值定为 Failed + 原因**：根 `AsynCtx` 默认 72h 超时自动取消（可 `WithInstanceTimeout` 覆盖）；`Cancel` 已接通运行态 `Async.Cancel()`，主动取消写传入 reason，超时回填 deadline 原因，不新增 Cancelled 状态。Stage/Step/Task 已派生子 `AsynCtx` 承载各自超时，`nodeTimedOut` 仅留作事后兜底。
+5. **实例级无 deadline**：动作/节点有超时，整流程无总超时兜底（如 72h），长跑实例可能无限挂起。
 6. **事件不持久化**：总线慢订阅直接丢弃；审计在内存，重启后 WS 历史补发失效。
 
 ### 4.4 异步演进建议
@@ -141,7 +122,7 @@ cmd/restapi|cli|wss/  服务端(restapi)与客户端(cli/wss)入口；执行器�
 - 文件 JSON 仓储：实例 `<id>.json`，模板按三键（ID + Version + Description）命名；写操作先内存 upsert 再落盘，启动扫描目录回填。
 - `Recover()`：扫描非终态实例 → 三键读模板内容并解析回 `FlowTpl` → 重建运行态登记 → 后台 `recoverInstance` 续跑。
 - 续跑规则：已 `Succeeded` 子树跳过；`Suspended` 保持等待人工 `Resume`；中断在 `Running/Pending/Failed` 的节点保留已成功后代，重跑未完成部分；节点记录按 ID 去重，不重复追加。
-- 模板启动时由 `ImportTemplateDir` 扫描配置目录入库（`FlowTpl.Content` 存原始 YAML）；`Run` 仍按三键 `SaveTemplate` 保底落盘，供恢复解析回模板。
+- 模板内容随 `Run` 落盘（`FlowTpl.Content` 存原始 YAML），供恢复解析。
 
 ### 5.2 缺口与前提
 
@@ -166,15 +147,15 @@ cmd/restapi|cli|wss/  服务端(restapi)与客户端(cli/wss)入口；执行器�
 | `Pause` | 已实现 | 实例置 Suspended，落库并发事件 |
 | `Resume` | 已实现 | 仅认 Suspended 节点；从内存运行态取模板 ref 重跑动作链/子树；重复唤醒有 `ErrAlreadyResumed` 防护 |
 | `Terminate` | 已实现 | 实例置 Terminated，落库并发事件；不中止在跑动作 goroutine |
-| `Cancel` | 已实现 | 置 Failed + Reason，调 `Async.Cancel()` 中断编排；终态幂等；不中止在跑动作 goroutine |
+| `Cancel` | **占位** | 方法可调用、返回 nil，未实现取消传播与资源清理 |
 | `Recover` | 已实现 | 重启后续跑非终态实例 |
 
 ### 6.3 缺口
 
-- **Cancel 收尾待完善**：终态取值已定为 Failed + 原因（主动取消写传入 reason，超时回填 deadline 原因），不引入独立 Cancelled 状态；暂停（Suspended，可恢复）与取消（Failed，不可恢复）语义已分离。在跑动作 goroutine 不可强杀，需等其返回，资源清理链路待补。
+- **Cancel 语义未定义**：需区分"终态取消（Cancelled，不可恢复）"与"暂停（Suspended，可恢复）"；当前 `Cancel` 空占位，`Terminate` 与"取消"语义重叠但都不中断在跑动作。
 - **Resume 重启不可用**：同进程唤醒依赖内存运行态；重启后挂起实例只能走 `Recover`，而 `Recover` 对 Suspended 是保持等待，唤醒链路在重启后不完整。
 - **失败重试/补偿**：仅有动作级 `Retry`；实例级失败重试、补偿动作、失败分支编排未实现。
-- **跨节点状态可见性**：成功节点把 Main 输出写入实例根 `AsynCtx.global`（key=节点 ID），后置动作经 `GetGlobal` 读取；实例 Vars 与 global 变量作用域/覆盖规则尚未成文。旧 `v1.Context` 接口及其三套实现已移除。
+- **跨节点状态可见性**：`NodeOutput` 取 Main 动作输出；上下文变量经 `SaveContext` 合并到实例 Vars，跨节点取值链路已通，但变量作用域/覆盖规则未成文。
 
 ## 7. 横切能力评审
 
@@ -207,12 +188,12 @@ cmd/restapi|cli|wss/  服务端(restapi)与客户端(cli/wss)入口；执行器�
 
 ### 8.1 已覆盖
 
-成功编排、依赖跳过、挂起恢复、终止、三级超时、跨节点输出、进度事件顺序、仓储过滤分页、审计过滤、总线丢弃、文件仓储重载、中断实例续跑、Cancel 取消。
+成功编排、依赖跳过、挂起恢复、终止、三级超时、跨节点输出、进度事件顺序、仓储过滤分页、审计过滤、总线丢弃、文件仓储重载、中断实例续跑、Cancel 占位。
 
 ### 8.2 待加强
 
 - **竞态检测**：补 `go test -race` 常态化，复核实例指针共享竞态。
-- **wss 测试偶发 flaky（已修复）**：根因是测试主 goroutine 在服务端 `Subscribe` 登记前就 `Publish`，事件无订阅者被总线丢弃；已在测试内等待订阅就绪（总线补 `Subscribers()` 计数），`-race` 批量复跑稳定。慢订阅丢弃本身仍是既定策略，积压超出缓冲的事件仍会被丢弃计数。
+- **wss 测试偶发 flaky**：总线缓冲 16、慢订阅丢弃策略下，过滤/补发用例偶发丢事件；需加大测试缓冲或在测试内同步订阅就绪，消除偶发失败。
 - **并发与超时边界**：补多实例并发、动作长时间阻塞、节点超时后底层动作继续运行的行为断言。
 - **恢复场景矩阵**：补 Suspended 重启保持、模板缺失/版本不匹配、节点部分成功后重跑、重复恢复幂等性用例。
 - **入口契约测试**：REST 状态码、WS 过滤/补发/心跳的回归用例固化。
@@ -225,10 +206,10 @@ cmd/restapi|cli|wss/  服务端(restapi)与客户端(cli/wss)入口；执行器�
 | 编号 | 事项 | 说明 |
 | --- | --- | --- |
 | P0-1 | 实例记录并发竞态加固 | 仓储保存拷贝实例记录，或记录加锁；补并发查询用例并跑 `go test -race` 复核 |
-| P0-2 | 实例级上下文与取消传播 | **已落地**：根 `AsynCtx` 贯穿编排链路，`Cancel` 接通 `Async.Cancel()`，终态 Failed + Reason |
-| P0-3 | 补实例级总超时/deadline | **已落地**：根 AsynCtx 默认 72h 兜底（可覆盖）；Stage/Step/Task 派生子 AsynCtx 承载节点超时，`nodeTimedOut` 留作事后兜底 |
-| P0-4 | 同步 v1 引擎契约 | **部分落地**：模板导入/按 ID 运行/模板列表与详情已进 `v1.Engine`；`Recover / Cancel / WaitInstance` 仍待纳入接口或明确分层归属 |
-| P0-5 | 文档与代码同步 | 目录结构、超时配置、事件口径、restapi REST POST 与 C/S 分层等滞后点已同步；异步生命周期见 `async-lifecycle.md`，持久化恢复见 `recovery-persistence.md`；部署运维、监控指标、API/事件 schema 集中成文仍待补 |
+| P0-2 | 实例级上下文与取消传播 | 引入可取消 Context，编排循环与动作可订阅；落地 `Cancel`（终态取消）语义 |
+| P0-3 | 补实例级总超时/deadline | 实例记录加总超时字段，边界检查 + 上下文取消传播，替代当前"节点事后判定" |
+| P0-4 | 同步 v1 引擎契约 | 把 `Recover / Cancel / WaitInstance` 纳入 `v1.Engine` 接口或明确分层归属 |
+| P0-5 | 文档与代码同步 | 修正 README/engine-design 滞后点，补齐异步模型、持久化恢复、事件契约说明 |
 
 ### P1 — 生产化必需
 
@@ -278,8 +259,8 @@ cmd/restapi|cli|wss/  服务端(restapi)与客户端(cli/wss)入口；执行器�
 | --- | --- | --- | --- |
 | 实例记录指针共享隐患 | 高 | 并发查询与编排并发读写同一指针，极端情况下状态/节点读数错乱 | 仓储拷贝记录 + 加锁；补并发用例与 `-race` 回归 |
 | 动作非幂等被重跑 | 高 | 续跑/重试导致重复下单、重复扣库存 | 动作幂等改造；补"失败待人工"策略；关键动作做去重键 |
-| 子上下文超时后动作不可强杀 | 中 | 节点 child 超时/取消后，底层动作 goroutine 仍跑到结束 | 已提供 `FuncExecutor`/`WrapInterrupt` 骨架与入口 ctx 检查；动作内部循环/IO 监听 `ctx.Done()`；`nodeTimedOut` 事后兜底（Stage/Step/Task 子 AsynCtx 已派生） |
-| 后台 goroutine 不可强杀 | 中 | 超时/取消后底层动作继续运行 | 骨架入口检查已落地；动作本体仍需在间隙监听 `ctx.Done()` 并透传底层 ctx，否则只能等其自然结束 |
+| 无实例级总超时 | 中高 | 长跑实例无限挂起，占用资源 | 补 deadline 字段与取消传播 |
+| 后台 goroutine 不可强杀 | 中 | 超时/取消后底层动作继续运行 | 动作内部监听 `ctx.Done()`；执行器统一包装中断检查 |
 | 审计/事件仅内存 | 中 | 重启后历史不可追溯，WS 补发失效 | 审计持久化；事件按需落库 |
 | 文件仓储并发写 | 中 | 多实例并发落盘存在覆盖/损坏风险 | 换 DB 后端或加文件锁 + 写临时文件再替换 |
 | 文档滞后误导接入 | 中 | 接入方按过期约定使用 | P0-5 同步文档并在发布前核对 |
@@ -289,10 +270,10 @@ cmd/restapi|cli|wss/  服务端(restapi)与客户端(cli/wss)入口；执行器�
 
 - 模板解析与必填/层级/依赖校验（parser）。
 - 三级层级 Stage→Step→Task，Before/Main/After 动作链，Depends 拓扑跳过。
-- 动作级重试；超时配置挂在节点 `ext.Timeout`，派生子 AsynCtx 承载，同一节点动作链共用，超时经 `child.Done()` 打断等待（Stage/Step/Task 同口径，`Act` 无独立 timeout）。
+- 动作级重试；动作/节点/Stage/Step 三级超时（节点事后判定）。
 - 节点/动作实时进度事件（NodeRunning、ActStarted/ActSucceeded/ActFailed、节点终态）。
 - 实例挂起 Pause / 恢复 Resume / 终止 Terminate。
 - 文件 JSON 持久化 + 启动 `Recover()` 断点续跑；模板三键定位。
 - 内存/文件两种仓储；事件总线扇出与慢订阅丢弃计数；审计过滤查询。
 - CLI 滚动进度、REST 实例创建/列表/详情、WS 实时推送 + 过滤 + 断线补发 + 调试页。
-- 占位：scheduler（未实现触发）；Cancel 已接通，仅余在跑动作 goroutine 收尾资源清理待补。
+- 占位：Cancel（未实现业务）、scheduler（未实现触发）。

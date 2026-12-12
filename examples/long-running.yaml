@@ -1,0 +1,65 @@
+# 长运行演示：多级链路，Main 动作均为 sleep 延时（约 3s/节点，全程约 15s）。
+# 便于在 CLI 滚动输出、REST 轮询实例/节点状态、WS 调试台实时事件中观察「进行中」进度。
+apiVersion: v1
+kind: Flow
+metadata:
+  id: long-running
+  description: 长运行演示流程
+  version: 1.0.0
+spec:
+  context:
+    orderId: "LR-1001"
+  stages:
+    - id: prepare
+      description: 准备阶段
+      steps:
+        - id: s1
+          tasks:
+            - id: t1
+              description: 读取库存（慢）
+              beforeAct:
+                - name: log-start
+                  params:
+                    step: t1
+              action:
+                - name: sleep
+                  params:
+                    duration: 3s
+              afterAct:
+                - name: log-end
+            - id: t2
+              description: 锁定库存（慢）
+              depends: [t1]
+              action:
+                - name: sleep
+                  params:
+                    duration: 3s
+    - id: process
+      description: 处理阶段
+      steps:
+        - id: s2
+          tasks:
+            - id: t3
+              description: 计算订单（慢）
+              action:
+                - name: sleep
+                  params:
+                    duration: 3s
+            - id: t4
+              description: 生成凭证（慢）
+              depends: [t3]
+              action:
+                - name: sleep
+                  params:
+                    duration: 3s
+    - id: deliver
+      description: 交付阶段
+      steps:
+        - id: s3
+          tasks:
+            - id: t5
+              description: 发货（慢）
+              action:
+                - name: sleep
+                  params:
+                    duration: 3s

@@ -44,13 +44,6 @@ func (b *Bus) Publish(e *v1.Event) {
 // Dropped 返回自启动以来被慢订阅丢弃的事件总数。
 func (b *Bus) Dropped() int64 { return b.dropped.Load() }
 
-// Subscribers 返回当前已登记的订阅者数量，用于观测与测试等待订阅就绪。
-func (b *Bus) Subscribers() int {
-	b.mu.RLock()
-	defer b.mu.RUnlock()
-	return len(b.subs)
-}
-
 func (b *Bus) Subscribe(ch chan<- *v1.Event) v1.Subscription {
 	b.mu.Lock()
 	defer b.mu.Unlock()

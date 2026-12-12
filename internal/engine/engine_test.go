@@ -7,7 +7,6 @@ import (
 
 	"vipex.cc/wkf/app/vipex.cc/wkf/v1"
 	"vipex.cc/wkf/internal/repository"
-	"vipex.cc/wkf/util/ext"
 )
 
 type fakeExec struct {
@@ -21,15 +20,13 @@ type fakeExec struct {
 
 func (f *fakeExec) Name() v1.ActionName     { return f.name }
 func (f *fakeExec) SetName(n v1.ActionName) { f.name = n }
-func (f *fakeExec) Execute(ctx *ext.AsynCtx, _ v1.Act) (v1.Output, error) {
+func (f *fakeExec) Execute(ctx v1.Context, _ v1.Act) (v1.Output, error) {
 	if f.delay > 0 {
 		time.Sleep(f.delay)
 	}
 	if f.readFrom != "" {
-		if v, ok := ctx.GetGlobal(string(f.readFrom)); ok {
-			if out, ok := v.(v1.Output); ok {
-				f.lastRead = out
-			}
+		if out, ok := ctx.NodeOutput(f.readFrom); ok {
+			f.lastRead = out
 		}
 	}
 	if f.runErr != nil {
@@ -116,10 +113,10 @@ func wait(t *testing.T, e *Engine, id v1.InstanceID) {
 
 func TestRunSuccess(t *testing.T) {
 	e := New()
-	e.registry.Register(&fakeExec{name: "validate", out: v1.Output{"ok": true}, delay: 5 * time.Millisecond})
+	e.registry.Register(&fakeExec{name: "validate", out: v1.Output{"ok": true}})
 
 	tpl := parseTpl(t, e, successTpl)
-	instID, err := e.Run(tpl, nil)
+	instID, err := e.Run(tpl, zeroContext{})
 	if err != nil {
 		t.Fatalf("run failed: %v", err)
 	}
@@ -145,18 +142,12 @@ func TestRunSuccess(t *testing.T) {
 	if len(node.Acts) != 1 || node.Acts[0].Name != "validate" || node.Acts[0].Status != v1.ActSucceeded {
 		t.Fatalf("act record mismatch: %+v", node.Acts)
 	}
-	if node.CostMS <= 0 {
-		t.Fatalf("terminal node costMs should be filled, got %d", node.CostMS)
-	}
-	if node.IsResume {
-		t.Fatal("fresh node should not be resumed")
-	}
 }
 
-func findNodeView(nodes []v1.NodeView, id string) *v1.NodeView {
-	for i := range nodes {
-		if string(nodes[i].ID) == id {
-			return &nodes[i]
+func findNodeView(nodes []*v1.NodeView, id string) *v1.NodeView {
+	for _, n := range nodes {
+		if string(n.ID) == id {
+			return n
 		}
 	}
 	return nil
@@ -168,7 +159,7 @@ func TestDepSkipped(t *testing.T) {
 	e.registry.Register(&fakeExec{name: "failExec", runErr: v1.ErrNotFound})
 
 	tpl := parseTpl(t, e, depTpl)
-	instID, _ := e.Run(tpl, nil)
+	instID, _ := e.Run(tpl, zeroContext{})
 	wait(t, e, instID)
 
 	detail, _ := e.GetInstance(instID)
@@ -193,7 +184,7 @@ func TestSuspendResume(t *testing.T) {
 	e.registry.Register(&fakeExec{name: "validate", out: v1.Output{}})
 
 	tpl := parseTpl(t, e, suspendTpl)
-	instID, _ := e.Run(tpl, nil)
+	instID, _ := e.Run(tpl, zeroContext{})
 	wait(t, e, instID)
 
 	detail, _ := e.GetInstance(instID)
@@ -222,7 +213,7 @@ func TestTerminate(t *testing.T) {
 	e.registry.Register(&fakeExec{name: "validate", out: v1.Output{}})
 
 	tpl := parseTpl(t, e, successTpl)
-	instID, _ := e.Run(tpl, nil)
+	instID, _ := e.Run(tpl, zeroContext{})
 	wait(t, e, instID)
 
 	if err := e.Terminate(instID, "manual stop"); err != nil {
@@ -242,7 +233,7 @@ func TestListInstances(t *testing.T) {
 	e.registry.Register(&fakeExec{name: "validate", out: v1.Output{}})
 
 	tpl := parseTpl(t, e, successTpl)
-	instID, _ := e.Run(tpl, nil)
+	instID, _ := e.Run(tpl, zeroContext{})
 	wait(t, e, instID)
 
 	page, err := e.ListInstances(v1.PageQuery{Page: 1, Size: 10})
@@ -300,7 +291,7 @@ func TestActionTimeout(t *testing.T) {
 	e.registry.Register(&fakeExec{name: "slow", out: v1.Output{}, delay: 50 * time.Millisecond})
 
 	tpl := parseTpl(t, e, actionTimeoutTpl)
-	instID, _ := e.Run(tpl, nil)
+	instID, _ := e.Run(tpl, zeroContext{})
 	wait(t, e, instID)
 
 	detail, _ := e.GetInstance(instID)
@@ -318,7 +309,7 @@ func TestNodeTimeout(t *testing.T) {
 	e.registry.Register(&fakeExec{name: "slow", out: v1.Output{}, delay: 30 * time.Millisecond})
 
 	tpl := parseTpl(t, e, nodeTimeoutTpl)
-	instID, _ := e.Run(tpl, nil)
+	instID, _ := e.Run(tpl, zeroContext{})
 	wait(t, e, instID)
 
 	detail, _ := e.GetInstance(instID)
@@ -374,7 +365,7 @@ func TestStageTimeout(t *testing.T) {
 	e.registry.Register(&fakeExec{name: "slow", out: v1.Output{}, delay: 50 * time.Millisecond})
 
 	tpl := parseTpl(t, e, stageTimeoutTpl)
-	instID, _ := e.Run(tpl, nil)
+	instID, _ := e.Run(tpl, zeroContext{})
 	wait(t, e, instID)
 
 	detail, _ := e.GetInstance(instID)
@@ -392,7 +383,7 @@ func TestStepTimeout(t *testing.T) {
 	e.registry.Register(&fakeExec{name: "slow", out: v1.Output{}, delay: 50 * time.Millisecond})
 
 	tpl := parseTpl(t, e, stepTimeoutTpl)
-	instID, _ := e.Run(tpl, nil)
+	instID, _ := e.Run(tpl, zeroContext{})
 	wait(t, e, instID)
 
 	detail, _ := e.GetInstance(instID)
@@ -429,7 +420,7 @@ func TestStageSuspend(t *testing.T) {
 	e.registry.Register(&fakeExec{name: "validate", out: v1.Output{}})
 
 	tpl := parseTpl(t, e, stageSuspendTpl)
-	instID, _ := e.Run(tpl, nil)
+	instID, _ := e.Run(tpl, zeroContext{})
 	wait(t, e, instID)
 
 	detail, _ := e.GetInstance(instID)
@@ -470,7 +461,7 @@ func TestStageResumeSubtree(t *testing.T) {
 	e.registry.Register(&fakeExec{name: "validate", out: v1.Output{}})
 
 	tpl := parseTpl(t, e, stageResumeTpl)
-	instID, _ := e.Run(tpl, nil)
+	instID, _ := e.Run(tpl, zeroContext{})
 	wait(t, e, instID)
 
 	if err := e.Resume(instID, "s1"); err != nil {
@@ -500,9 +491,9 @@ func TestListTotal(t *testing.T) {
 	e.registry.Register(&fakeExec{name: "validate", out: v1.Output{}})
 
 	tpl := parseTpl(t, e, successTpl)
-	instID1, _ := e.Run(tpl, nil)
+	instID1, _ := e.Run(tpl, zeroContext{})
 	wait(t, e, instID1)
-	instID2, _ := e.Run(tpl, nil)
+	instID2, _ := e.Run(tpl, zeroContext{})
 	wait(t, e, instID2)
 
 	page, err := e.ListInstances(v1.PageQuery{Page: 1, Size: 10})
@@ -546,7 +537,7 @@ func TestCrossNodeOutput(t *testing.T) {
 	e.registry.Register(consumer)
 
 	tpl := parseTpl(t, e, crossOutputTpl)
-	instID, _ := e.Run(tpl, nil)
+	instID, _ := e.Run(tpl, zeroContext{})
 	wait(t, e, instID)
 
 	detail, _ := e.GetInstance(instID)
@@ -568,7 +559,7 @@ func TestProgressEvents(t *testing.T) {
 	defer e.bus.Unsubscribe(sub)
 
 	tpl := parseTpl(t, e, successTpl)
-	instID, _ := e.Run(tpl, nil)
+	instID, _ := e.Run(tpl, zeroContext{})
 	wait(t, e, instID)
 
 	var events []*v1.Event
@@ -694,11 +685,11 @@ func TestRecoverResumesInterruptedInstance(t *testing.T) {
 	}
 }
 
-// TestCancelNotFound 取消不存在实例应返回 ErrNotFound。
-func TestCancelNotFound(t *testing.T) {
+// TestCancelPlaceholder Cancel 当前为占位方法：可调用且不返回错误，业务后续接入。
+func TestCancelPlaceholder(t *testing.T) {
 	e := New()
-	if err := e.Cancel("inst-x", "placeholder"); err != v1.ErrNotFound {
-		t.Fatalf("expected ErrNotFound, got %v", err)
+	if err := e.Cancel("inst-x", "placeholder"); err != nil {
+		t.Fatalf("cancel placeholder should return nil, got %v", err)
 	}
 }
 
@@ -712,7 +703,7 @@ func TestRunPersistsTemplate(t *testing.T) {
 	e := New(WithRepository(repo))
 	e.registry.Register(&fakeExec{name: "validate", out: v1.Output{"ok": true}})
 	tpl := parseTpl(t, e, successTpl)
-	instID, err := e.Run(tpl, nil)
+	instID, err := e.Run(tpl, zeroContext{})
 	if err != nil {
 		t.Fatalf("run: %v", err)
 	}
@@ -730,7 +721,7 @@ func TestRunPersistsTemplate(t *testing.T) {
 	}
 }
 
-func countNodes(nodes []v1.NodeView, id string) int {
+func countNodes(nodes []*v1.NodeView, id string) int {
 	n := 0
 	for _, node := range nodes {
 		if string(node.ID) == id {
@@ -738,75 +729,4 @@ func countNodes(nodes []v1.NodeView, id string) int {
 		}
 	}
 	return n
-}
-
-// TestInstanceTimeout 实例级总超时兜底：动作持续时间超过实例超时后，实例与节点应转为 Failed。
-func TestInstanceTimeout(t *testing.T) {
-	e := New(WithInstanceTimeout(100 * time.Millisecond))
-	e.registry.Register(&fakeExec{name: "validate", delay: 600 * time.Millisecond})
-
-	tpl := parseTpl(t, e, successTpl)
-	instID, _ := e.Run(tpl, nil)
-	wait(t, e, instID)
-
-	detail, err := e.GetInstance(instID)
-	if err != nil {
-		t.Fatalf("get instance: %v", err)
-	}
-	if detail.Status != v1.InstanceFailed {
-		t.Fatalf("instance should be Failed, got %s", detail.Status)
-	}
-	if !strings.Contains(detail.Reason, "deadline") {
-		t.Fatalf("timeout reason should be filled, got %q", detail.Reason)
-	}
-	node := findNodeView(detail.Nodes, "t1")
-	if node == nil || node.Status != v1.NodeFailed {
-		t.Fatalf("t1 should be Failed, got %+v", node)
-	}
-}
-
-// TestInstanceCancel 主动取消实例：编排中断，节点与实例转为 Failed，原因记为传入 reason。
-func TestInstanceCancel(t *testing.T) {
-	e := New()
-	e.registry.Register(&fakeExec{name: "validate", delay: 500 * time.Millisecond})
-
-	tpl := parseTpl(t, e, successTpl)
-	instID, _ := e.Run(tpl, nil)
-
-	// 等待编排进入动作执行阶段，再经引擎方法主动取消。
-	time.Sleep(50 * time.Millisecond)
-	if err := e.Cancel(instID, "manual cancel: test"); err != nil {
-		t.Fatalf("cancel failed: %v", err)
-	}
-
-	wait(t, e, instID)
-	detail, _ := e.GetInstance(instID)
-	if detail.Status != v1.InstanceFailed {
-		t.Fatalf("instance should be Failed, got %s", detail.Status)
-	}
-	if detail.Reason != "manual cancel: test" {
-		t.Fatalf("reason mismatch: %q", detail.Reason)
-	}
-	node := findNodeView(detail.Nodes, "t1")
-	if node == nil || node.Status != v1.NodeFailed {
-		t.Fatalf("t1 should be Failed, got %+v", node)
-	}
-}
-
-// TestInstanceCancelTerminal 终态实例再次取消应幂等返回，不改写原因。
-func TestInstanceCancelTerminal(t *testing.T) {
-	e := New()
-	e.registry.Register(&fakeExec{name: "validate", out: v1.Output{}})
-
-	tpl := parseTpl(t, e, successTpl)
-	instID, _ := e.Run(tpl, nil)
-	wait(t, e, instID)
-
-	if err := e.Cancel(instID, "should not apply"); err != nil {
-		t.Fatalf("cancel terminal failed: %v", err)
-	}
-	detail, _ := e.GetInstance(instID)
-	if detail.Status != v1.InstanceCompleted {
-		t.Fatalf("instance should remain Completed, got %s", detail.Status)
-	}
 }

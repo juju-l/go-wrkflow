@@ -36,24 +36,24 @@ func (p *Parser) Validate(tpl *v1.FlowTpl) error {
 
 	var errs []error
 
-	if tpl.APIVersion == "" {
+	if tpl.APIVersion == nil || *tpl.APIVersion == "" {
 		errs = append(errs, errors.New("apiVersion is required"))
 	}
-	if tpl.Kind == "" {
+	if tpl.Kind == nil || *tpl.Kind == "" {
 		errs = append(errs, errors.New("kind is required"))
 	}
-	if tpl.Metadata.ID == "" {
+	if tpl.Metadata.ID == nil || *tpl.Metadata.ID == "" {
 		errs = append(errs, errors.New("metadata.id is required"))
 	}
-	if tpl.Metadata.Description == "" {
+	if tpl.Metadata.Description == nil || *tpl.Metadata.Description == "" {
 		errs = append(errs, errors.New("metadata.description is required"))
 	}
-	if tpl.Metadata.Version == "" {
+	if tpl.Metadata.Version == nil || *tpl.Metadata.Version == "" {
 		errs = append(errs, errors.New("metadata.version is required"))
 	}
 
-	for i := range tpl.Spec.Stages {
-		p.validateStage(&tpl.Spec.Stages[i], fmt.Sprintf("stage[%d]", i), &errs)
+	for i, stage := range tpl.Spec.Stages {
+		p.validateStage(stage, fmt.Sprintf("stage[%d]", i), &errs)
 	}
 
 	return errors.Join(errs...)
@@ -64,13 +64,12 @@ func (p *Parser) validateStage(stage *v1.Stage, path string, errs *[]error) {
 		*errs = append(*errs, fmt.Errorf("%s: stage is nil", path))
 		return
 	}
-	if stage.Meta.ID == "" {
+	if stage.Meta.ID == nil || *stage.Meta.ID == "" {
 		*errs = append(*errs, fmt.Errorf("%s: meta.id is required", path))
 	}
 
 	stepIDs := make(map[string]bool, len(stage.Steps))
-	for i := range stage.Steps {
-		step := &stage.Steps[i]
+	for i, step := range stage.Steps {
 		stepPath := fmt.Sprintf("%s.step[%d]", path, i)
 		p.validateStep(step, stepPath, stepIDs, errs)
 	}
@@ -81,16 +80,15 @@ func (p *Parser) validateStep(step *v1.Step, path string, siblingIDs map[string]
 		*errs = append(*errs, fmt.Errorf("%s: step is nil", path))
 		return
 	}
-	if step.Meta.ID == "" {
+	if step.Meta.ID == nil || *step.Meta.ID == "" {
 		*errs = append(*errs, fmt.Errorf("%s: meta.id is required", path))
-	} else if siblingIDs[step.Meta.ID] {
-		*errs = append(*errs, fmt.Errorf("%s: duplicate step id %q", path, step.Meta.ID))
+	} else if siblingIDs[*step.Meta.ID] {
+		*errs = append(*errs, fmt.Errorf("%s: duplicate step id %q", path, *step.Meta.ID))
 	}
 	siblingIDs[stepID(step)] = true
 
 	taskIDs := make(map[string]bool, len(step.Tasks))
-	for i := range step.Tasks {
-		task := &step.Tasks[i]
+	for i, task := range step.Tasks {
 		taskPath := fmt.Sprintf("%s.task[%d]", path, i)
 		p.validateTask(task, taskPath, taskIDs, errs)
 	}
@@ -101,20 +99,20 @@ func (p *Parser) validateTask(task *v1.Task, path string, siblingIDs map[string]
 		*errs = append(*errs, fmt.Errorf("%s: task is nil", path))
 		return
 	}
-	if task.Meta.ID == "" {
+	if task.Meta.ID == nil || *task.Meta.ID == "" {
 		*errs = append(*errs, fmt.Errorf("%s: meta.id is required", path))
-	} else if siblingIDs[task.Meta.ID] {
-		*errs = append(*errs, fmt.Errorf("%s: duplicate task id %q", path, task.Meta.ID))
+	} else if siblingIDs[*task.Meta.ID] {
+		*errs = append(*errs, fmt.Errorf("%s: duplicate task id %q", path, *task.Meta.ID))
 	}
 	siblingIDs[taskID(task)] = true
 
 	for _, dep := range task.Depends {
-		if dep == "" {
+		if dep == nil || *dep == "" {
 			*errs = append(*errs, fmt.Errorf("%s: empty dependency reference", path))
 			continue
 		}
-		if !siblingIDs[dep] {
-			*errs = append(*errs, fmt.Errorf("%s: dependency %q not found in sibling tasks", path, dep))
+		if !siblingIDs[*dep] {
+			*errs = append(*errs, fmt.Errorf("%s: dependency %q not found in sibling tasks", path, *dep))
 		}
 	}
 
@@ -123,19 +121,29 @@ func (p *Parser) validateTask(task *v1.Task, path string, siblingIDs map[string]
 	p.validateActs(task.Ext.AfterAct, path+".afterAct", errs)
 }
 
-func (p *Parser) validateActs(acts []v1.Act, path string, errs *[]error) {
-	for i := range acts {
+func (p *Parser) validateActs(acts []*v1.Act, path string, errs *[]error) {
+	for i, act := range acts {
 		actPath := fmt.Sprintf("%s[%d]", path, i)
-		if acts[i].Name == "" {
+		if act == nil {
+			*errs = append(*errs, fmt.Errorf("%s: act is nil", actPath))
+			continue
+		}
+		if act.Name == nil || *act.Name == "" {
 			*errs = append(*errs, fmt.Errorf("%s: act.name is required", actPath))
 		}
 	}
 }
 
 func stepID(step *v1.Step) string {
-	return step.Meta.ID
+	if step.Meta.ID == nil {
+		return ""
+	}
+	return *step.Meta.ID
 }
 
 func taskID(task *v1.Task) string {
-	return task.Meta.ID
+	if task.Meta.ID == nil {
+		return ""
+	}
+	return *task.Meta.ID
 }

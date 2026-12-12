@@ -1,10 +1,9 @@
 package v1
 
-import (
-	"errors"
-	"time"
-)
+import "time"
 
+/* import */
+///
 type EventType string
 
 const (
@@ -38,22 +37,26 @@ const (
 	EventActSucceeded EventType = "ActSucceeded"
 	EventActFailed    EventType = "ActFailed"
 	EventActSkipped   EventType = "ActSkipped"
-	EventActTimeout   EventType = "ActTimeout"
+	EventActTimeout    EventType = "ActTimeout"
 
 	// 操作审计事件
 	EventOpResume EventType = "OpResume"
 )
 
 type Event struct {
-	ID         string    `json:"id"`
-	Type       EventType `json:"type"`
-	InstanceID InstanceID `json:"instanceId"`
-	NodeID     NodeID    `json:"nodeId"`
-	ActKind    ActKind   `json:"actKind"`
-	Timestamp  time.Time `json:"timestamp"`
-	Operator   string    `json:"operator"`
-	Host       string    `json:"host"`
-	Payload    map[string]any `json:"payload"`
+	ID         string
+	Type       EventType
+	InstanceID InstanceID
+	NodeID     NodeID
+	ActKind    ActKind
+	Timestamp  time.Time
+	Operator   string
+	Host       string
+	Payload    map[string]any
+}
+
+type Subscription interface {
+	ID() string
 }
 
 type EventBus interface {
@@ -61,36 +64,3 @@ type EventBus interface {
 	Subscribe(ch chan<- *Event) Subscription
 	Unsubscribe(sub Subscription)
 }
-
-type AuditQuery struct {
-	InstanceID InstanceID
-	Operator   string
-	Start      time.Time
-	End        time.Time
-}
-
-type AuditLogger interface {
-	Record(evt *Event)
-	Query(q AuditQuery) ([]*Event, error)
-}
-
-type LogField struct {
-	Key   string
-	Value any
-}
-
-type Logger interface {
-	Debug(msg string, fields ...LogField)
-	Info(msg string, fields ...LogField)
-	Warn(msg string, fields ...LogField)
-	Error(msg string, fields ...LogField)
-}
-
-var (
-	ErrNotFound         = errors.New("instance not found")
-	ErrExecutorNotFound = errors.New("executor not found")
-	ErrExecutorRunNil   = errors.New("executor run function is nil")
-	ErrAlreadyResumed   = errors.New("already resumed, cannot repeat execute")
-	ErrSuspended        = errors.New("node suspended, waiting for resume")
-	ErrTerminated       = errors.New("instance already terminated")
-)

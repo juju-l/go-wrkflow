@@ -4,240 +4,87 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"strings"
 	"time"
 
 	"vipex.cc/wkf/app/vipex.cc/wkf/v1"
+	"vipex.cc/wkf/cmd/demoexec"
+	"vipex.cc/wkf/internal/audit"
+	"vipex.cc/wkf/internal/engine"
+	"vipex.cc/wkf/internal/eventbus"
+	"vipex.cc/wkf/internal/executor"
 )
 
-const defaultServer = "http://127.0.0.1:8080"
-
-// registerServer 在给定 FlagSet 上注册 --server；默认值由顶层全局约定传入，
-// 使全局地址单一来源，子命令内同名 flag 仅用于兼容后置覆盖。
-func registerServer(fs *flag.FlagSet, def string) *string {
-	return fs.String("server", def, "restapi server base URL")
-}
-
 func main() {
-	fs := flag.NewFlagSet("cli", flag.ExitOnError)
-	server := registerServer(fs, defaultServer)
-	_ = fs.Parse(os.Args[1:])
-
-	args := fs.Args()
-	if len(args) < 1 {
-		usage()
-		os.Exit(2)
+	flag.Usage = func() {
+		fmt.Fprintln(os.Stderr, "usage: cli run <template.yaml>")
 	}
-	top := args[0]
+	flag.Parse()
 
-	var err error
-	switch top {
-	case "templates":
-		err = runTemplates(*server, args[1:])
-	case "instances":
-		err = runInstances(*server, args[1:])
-	case "run":
-		err = runCreate(*server, args[1:])
-	case "resume":
-		err = runResume(*server, args[1:])
-	case "pause":
-		err = runPause(*server, args[1:])
-	case "terminate":
-		err = runTerminate(*server, args[1:])
-	default:
-		usage()
+	args := flag.Args()
+	if len(args) != 2 || args[0] != "run" {
+		flag.Usage()
 		os.Exit(2)
 	}
 
+	f, err := os.Open(args[1])
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
+		fmt.Fprintln(os.Stderr, "open template:", err)
 		os.Exit(1)
 	}
-}
+	defer f.Close()
 
-// templates ls | templates get <id>
-func runTemplates(server string, args []string) error {
-	if len(args) < 1 {
-		return fmt.Errorf("usage: templates ls | templates get <id>")
-	}
-	sub := args[0]
-	fs := flag.NewFlagSet("templates", flag.ExitOnError)
-	srv := registerServer(fs, server)
-	_ = fs.Parse(args[1:])
-	c := NewClient(*srv)
+	// 共享总线与审计器：CLI 订阅总线实时打印进度，引擎发布的事件同步入审计。
+	bus := eventbus.New()
+	au := audit.New()
+	reg := executor.New()
+	demoexec.Register(reg)
+	e := engine.New(engine.WithRegistry(reg), engine.WithEventBus(bus), engine.WithAudit(au))
 
-	switch sub {
-	case "ls":
-		list, err := c.ListTemplates()
-		if err != nil {
-			return err
-		}
-		for _, t := range list {
-			fmt.Printf("id=%s version=%s description=%s creTime=%s\n", t.ID, t.Version, t.Description, t.CreTime.Format(time.RFC3339))
-		}
-		return nil
-	case "get":
-		if len(fs.Args()) < 1 {
-			return fmt.Errorf("usage: templates get <id>")
-		}
-		d, err := c.GetTemplate(fs.Arg(0))
-		if err != nil {
-			return err
-		}
-		fmt.Printf("id=%s apiVersion=%s version=%s description=%s\ncontent:\n%s\n", d.ID, d.APIVersion, d.Version, d.Description, d.Content)
-		return nil
-	}
-	return fmt.Errorf("unknown templates subcommand: %s", sub)
-}
+	subscribeEvents(bus)
 
-// instances ls [--page N --size N] | instances get <id>
-func runInstances(server string, args []string) error {
-	if len(args) < 1 {
-		return fmt.Errorf("usage: instances ls | instances get <id>")
-	}
-	sub := args[0]
-	fs := flag.NewFlagSet("instances", flag.ExitOnError)
-	srv := registerServer(fs, server)
-	page := fs.Int("page", 1, "page number")
-	size := fs.Int("size", 10, "page size")
-	_ = fs.Parse(args[1:])
-	c := NewClient(*srv)
-
-	switch sub {
-	case "ls":
-		res, err := c.ListInstances(*page, *size)
-		if err != nil {
-			return err
-		}
-		fmt.Printf("total=%d page=%d size=%d\n", res.Total, res.Page, res.Size)
-		for _, i := range res.List {
-			fmt.Printf("id=%s status=%s template=%s description=%s\n", i.ID, i.Status, i.TemplateID, i.Description)
-		}
-		return nil
-	case "get":
-		if len(fs.Args()) < 1 {
-			return fmt.Errorf("usage: instances get <id>")
-		}
-		d, err := c.GetInstance(fs.Arg(0))
-		if err != nil {
-			return err
-		}
-		printInstanceDetail(d)
-		return nil
-	}
-	return fmt.Errorf("unknown instances subcommand: %s", sub)
-}
-
-// run --template <id> [--vars k=v,...] [--timeout D] [--no-wait]
-func runCreate(server string, args []string) error {
-	fs := flag.NewFlagSet("run", flag.ExitOnError)
-	srv := registerServer(fs, server)
-	tplID := fs.String("template", "", "template ID (required)")
-	vars := fs.String("vars", "", "variables k=v,k2=v2")
-	timeout := fs.Duration("timeout", 5*time.Minute, "max wait time for terminal state")
-	noWait := fs.Bool("no-wait", false, "create only, do not poll for terminal state")
-	_ = fs.Parse(args)
-
-	if strings.TrimSpace(*tplID) == "" {
-		return fmt.Errorf("--template is required")
-	}
-	c := NewClient(*srv)
-	varsMap := parseVars(*vars)
-
-	instID, err := c.CreateInstance(*tplID, varsMap)
+	tpl, err := e.ParseTemplate(f)
 	if err != nil {
-		return err
+		fmt.Fprintln(os.Stderr, "parse template:", err)
+		os.Exit(1)
 	}
-	fmt.Printf("instanceId=%s\n", instID)
 
-	if *noWait {
-		return nil
-	}
-	tracker := &progressTracker{last: map[string]string{}}
-	d, err := c.WaitInstance(instID, *timeout, time.Second, tracker.on)
+	instID, err := e.Run(tpl, nil)
 	if err != nil {
-		return err
+		fmt.Fprintln(os.Stderr, "run instance:", err)
+		os.Exit(1)
 	}
-	printInstanceDetail(d)
-	return nil
+	if err := e.WaitInstance(instID, 30*time.Second); err != nil {
+		fmt.Fprintln(os.Stderr, "wait instance:", err)
+		os.Exit(1)
+	}
+
+	// 留出订阅 goroutine 排空尾部事件的时间，避免终态事件在详情之后打印。
+	time.Sleep(120 * time.Millisecond)
+
+	detail, err := e.GetInstance(instID)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "get instance:", err)
+		os.Exit(1)
+	}
+	printDetail(detail)
 }
 
-// resume <id> --node <nodeId>
-func runResume(server string, args []string) error {
-	fs := flag.NewFlagSet("resume", flag.ExitOnError)
-	srv := registerServer(fs, server)
-	nodeID := fs.String("node", "", "node ID to resume (required)")
-	_ = fs.Parse(args)
-	if len(fs.Args()) < 1 || strings.TrimSpace(*nodeID) == "" {
-		return fmt.Errorf("usage: resume <id> --node <nodeId>")
-	}
-	c := NewClient(*srv)
-	if err := c.Resume(fs.Arg(0), *nodeID); err != nil {
-		return err
-	}
-	fmt.Println("status=resumed")
-	return nil
-}
-
-// pause <id>
-func runPause(server string, args []string) error {
-	fs := flag.NewFlagSet("pause", flag.ExitOnError)
-	srv := registerServer(fs, server)
-	_ = fs.Parse(args)
-	if len(fs.Args()) < 1 {
-		return fmt.Errorf("usage: pause <id>")
-	}
-	c := NewClient(*srv)
-	if err := c.Pause(fs.Arg(0)); err != nil {
-		return err
-	}
-	fmt.Println("status=paused")
-	return nil
-}
-
-// terminate <id> [--reason "..."]
-func runTerminate(server string, args []string) error {
-	fs := flag.NewFlagSet("terminate", flag.ExitOnError)
-	srv := registerServer(fs, server)
-	reason := fs.String("reason", "", "terminate reason")
-	_ = fs.Parse(args)
-	if len(fs.Args()) < 1 {
-		return fmt.Errorf("usage: terminate <id> [--reason ...]")
-	}
-	c := NewClient(*srv)
-	if err := c.Terminate(fs.Arg(0), *reason); err != nil {
-		return err
-	}
-	fmt.Println("status=terminated")
-	return nil
-}
-
-// progressTracker 记录上一轮节点状态，仅打印发生变化的节点行。
-type progressTracker struct {
-	last map[string]string
-}
-
-func (t *progressTracker) on(d *v1.InstanceDetailView) {
-	for _, n := range d.Nodes {
-		cur := string(n.Status)
-		if t.last[string(n.ID)] == cur {
-			continue
+// subscribeEvents 订阅事件总线，按时间顺序实时滚动打印节点/动作流转进度。
+func subscribeEvents(bus v1.EventBus) {
+	ch := make(chan *v1.Event, 32)
+	bus.Subscribe(ch)
+	go func() {
+		for evt := range ch {
+			fmt.Printf("[%s] %s inst=%s node=%s act=%s\n",
+				evt.Timestamp.Format("15:04:05.000"),
+				evt.Type, evt.InstanceID, evt.NodeID, evt.ActKind)
 		}
-		line := fmt.Sprintf("[%s] node=%s level=%s status=%s", time.Now().Format("15:04:05"), n.ID, n.Level, n.Status)
-		if n.Err != "" {
-			line += " err=" + n.Err
-		}
-		fmt.Println(line)
-	}
-	next := make(map[string]string, len(d.Nodes))
-	for _, n := range d.Nodes {
-		next[string(n.ID)] = string(n.Status)
-	}
-	t.last = next
+	}()
 }
 
-func printInstanceDetail(d *v1.InstanceDetailView) {
-	fmt.Printf("instance=%s status=%s template=%s version=%s\n", d.ID, d.Status, d.TemplateID, d.TemplateVersion)
+func printDetail(d *v1.InstanceDetailView) {
+	fmt.Printf("instance=%s status=%s template=%s version=%s\n",
+		d.ID, d.Status, d.TemplateID, d.TemplateVersion)
 	for _, n := range d.Nodes {
 		fmt.Printf("  node=%s level=%s status=%s", n.ID, n.Level, n.Status)
 		if n.Err != "" {
@@ -252,36 +99,4 @@ func printInstanceDetail(d *v1.InstanceDetailView) {
 			fmt.Println()
 		}
 	}
-}
-
-func parseVars(s string) map[string]any {
-	out := map[string]any{}
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return out
-	}
-	for _, pair := range strings.Split(s, ",") {
-		kv := strings.SplitN(strings.TrimSpace(pair), "=", 2)
-		if len(kv) == 2 {
-			out[kv[0]] = kv[1]
-		}
-	}
-	return out
-}
-
-func usage() {
-	fmt.Fprintln(os.Stderr, `wrkflow CLI (REST client)
-
-Usage:
-  cli templates ls
-  cli templates get <id>
-  cli instances ls [--page N --size N]
-  cli instances get <id>
-  cli run --template <id> [--vars k=v,...] [--timeout D] [--no-wait]
-  cli resume <id> --node <nodeId>
-  cli pause <id>
-  cli terminate <id> [--reason ...]
-
-Global:
-  --server <url>   restapi base URL (default `+defaultServer+`); 可置于子命令前后`)
 }

@@ -4,7 +4,6 @@ import (
 	"testing"
 
 	"vipex.cc/wkf/app/vipex.cc/wkf/v1"
-	"vipex.cc/wkf/util/ext"
 )
 
 type fakeExec struct {
@@ -13,7 +12,7 @@ type fakeExec struct {
 
 func (f *fakeExec) Name() v1.ActionName          { return f.name }
 func (f *fakeExec) SetName(n v1.ActionName)       { f.name = n }
-func (f *fakeExec) Execute(_ *ext.AsynCtx, _ v1.Act) (v1.Output, error) { return nil, nil }
+func (f *fakeExec) Execute(_ v1.Context, _ v1.Act) (v1.Output, error) { return nil, nil }
 
 func TestRegisterGet(t *testing.T) {
 	r := New()

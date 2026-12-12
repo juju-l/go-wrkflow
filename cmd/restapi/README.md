@@ -1,49 +1,14 @@
-# restapi 业务服务端
+# restapi HTTP 入口
 
-工作流引擎的唯一服务端进程：持有引擎、事件总线、审计与文件仓储，对外提供 REST 资源面、控制面与 WebSocket 推送端点。cli / wss 均为客户端，经本进程接入。
+标准库 `net/http` 实现，无外部依赖，默认监听 `:8080`（`-addr` 可覆盖）；`-data` 指定持久化目录（默认 `./data`），启动时 `Recover()` 续跑上次未完成的实例。
 
-## 启动
+接口：
 
-```
-go run ./cmd/restapi -addr :8080 -config ./config
-```
+- `POST /api/v1/instances` 异步触发新实例，请求体为 Flow 模板 YAML，返回 `201` 与 `{"instanceId":"..."}`；编排后台执行，调用方再经详情接口或 WS 观察进度。
+- `GET /api/v1/instances?page=&size=` 实例列表（分页 + 总数）
+- `GET /api/v1/instances/{id}` 实例详情（节点与动作树）
 
-- `-data`：持久化目录（默认 `./data`），实例/节点/动作/模板落盘 JSON。
-- `-config`：模板目录（默认 `./config`），启动扫描全部 `.yml/.yaml` 入库。
-- 启动时 `Recover()` 续跑上次未完成的实例。
+实例不存在返回 `404`，其余错误返回 `500`，响应为 JSON。
 
-## REST 资源面
-
-| 方法 | 路径 | 说明 |
-| --- | --- | --- |
-| `POST` | `/api/v1/instances` | body `{"templateId":"...","vars":{...}}`，按模板 ID 拉起实例，返回 `201 {"instanceId":"..."}`（UUID v4） |
-| `GET` | `/api/v1/templates` | 模板列表 |
-| `GET` | `/api/v1/templates/{id}` | 模板详情（含原始内容与结构化步骤骨架 `stages`：Stage→Step→Task），不存在 404 |
-| `GET` | `/api/v1/instances?page=&size=` | 实例分页列表（含总数） |
-| `GET` | `/api/v1/instances/{id}` | 实例详情（节点与动作树），不存在 404 |
-
-## 控制面
-
-| 方法 | 路径 | body |
-| --- | --- | --- |
-| `POST` | `/api/v1/instances/{id}/resume` | `{"nodeId":"..."}` |
-| `POST` | `/api/v1/instances/{id}/pause` | 无 |
-| `POST` | `/api/v1/instances/{id}/terminate` | `{"reason":"..."}` |
-
-## WS 推送面
-
-`GET /ws/events?instance=<ID>&node=<ID>&type=<Type[,Type]>&since=<RFC3339>`
-
-- 过滤条件 AND 关系；`since` 触发断线补发，先推审计历史再推实时。
-- 单写泵保证连接写安全；服务端每 30s 发一次 Ping，Ping 前刷新写截止时间；读侧 60s 未收到 pong（或任何消息）判定为半开连接并清理。慢订阅 channel 满则丢弃并计数。
-
-## 内置执行器
-
-- `sleep`：延时动作，供 `config/app_configs.yml` 长运行演示链路跑通并观测进度。参数 `duration`/`delay`（如 `60s`、`1500ms`）或 `seconds`（数值秒）；等待可被上下文取消/超时打断，返回 `slept_ms`。
-- 除此之外注册表为空：业务动作由接入方实现自有 `v1.Executor` 并经 `WithRegistry` 注入；未注册动作运行时如实记为 Failed。
-
-## 其他
-
-- CORS 默认全放行（`Allow-Origin: *`，预检 204）；预留 `Authenticator` 鉴权钩子，默认放行。
-- 总线与审计为进程内内存：单副本自洽；事件流/审计不持久化，重启后历史补发清空。多副本横向扩容需外部 MQ/DB，属后续演进。
-- `Recover / Cancel / WaitInstance` 尚未纳入 `v1.Engine` 接口（历史遗留），服务端经具体引擎类型调用，本次不扩展契约。
+- 跨域默认全放行：`Access-Control-Allow-Origin: *`，预检 `OPTIONS` 直接返回 `204`。
+- 预留 `Authenticator` 鉴权钩子，默认放行；生产环境可注入 token / 凭证校验，失败返回 `401`。

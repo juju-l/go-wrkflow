@@ -1,95 +1,23 @@
-apiVersion: v1
-kind: Flow
+apiVersion:
+  wkf.vipex.cc/v1alpha1
+kind:
+  flowTpl
 metadata:
-  id: 7d2f9c1a-0001-4000-8000-000000000001
-  description: 长运行演示流程（约 15 分钟）
-  version: 1.0.0
+  id: ali-tenant-cre
+  description: user tenant project infra setup
+  version: v1
 spec:
+  context:
+    env: dev
   stages:
-    - id: prepare
-      description: 准备阶段
+    - id: ,
       steps:
-        - id: prepare-step
+        - id: 
           tasks:
-            - id: prepare-t1
-              action:
-                - name: sleep
-                  params: { duration: "60s" }
-            - id: prepare-t2
-              depends: [prepare-t1]
-              action:
-                - name: sleep
-                  params: { duration: "60s" }
-            - id: prepare-t3
-              depends: [prepare-t2]
-              action:
-                - name: sleep
-                  params: { duration: "60s" }
-            - id: prepare-t4
-              depends: [prepare-t3]
-              action:
-                - name: sleep
-                  params: { duration: "60s" }
-            - id: prepare-t5
-              depends: [prepare-t4]
-              action:
-                - name: sleep
-                  params: { duration: "60s" }
-    - id: process
-      description: 处理阶段
-      steps:
-        - id: process-step
-          tasks:
-            - id: process-t1
-              action:
-                - name: sleep
-                  params: { duration: "60s" }
-            - id: process-t2
-              depends: [process-t1]
-              action:
-                - name: sleep
-                  params: { duration: "60s" }
-            - id: process-t3
-              depends: [process-t2]
-              action:
-                - name: sleep
-                  params: { duration: "60s" }
-            - id: process-t4
-              depends: [process-t3]
-              action:
-                - name: sleep
-                  params: { duration: "60s" }
-            - id: process-t5
-              depends: [process-t4]
-              action:
-                - name: sleep
-                  params: { duration: "60s" }
-    - id: deliver
-      description: 交付阶段
-      steps:
-        - id: deliver-step
-          tasks:
-            - id: deliver-t1
-              action:
-                - name: sleep
-                  params: { duration: "60s" }
-            - id: deliver-t2
-              depends: [deliver-t1]
-              action:
-                - name: sleep
-                  params: { duration: "60s" }
-            - id: deliver-t3
-              depends: [deliver-t2]
-              action:
-                - name: sleep
-                  params: { duration: "60s" }
-            - id: deliver-t4
-              depends: [deliver-t3]
-              action:
-                - name: sleep
-                  params: { duration: "60s" }
-            - id: deliver-t5
-              depends: [deliver-t4]
-              action:
-                - name: sleep
-                  params: { duration: "60s" }
+            - id: , description: , version: , input: , output: , when: {}, depends: [], retry: , timeout: , beforeAct: , afterAct: , action: , isSuspend: false//, isResume: , creTime: , upTime: , dlvTime: 
+          description: , version: , input: , output: , when: {},, retry: , timeout: , beforeAct: , afterAct: , action: , isSuspend: false//, isResume: , creTime: , upTime: , dlvTime: 
+      description: , version: , input: , output: , when: {}, retry: , timeout: , beforeAct: , afterAct: , action: , isSuspend: false//, isResume: , creTime: , upTime: , dlvTime: 
+  cuStates:
+    {}
+#status:
+  #--
