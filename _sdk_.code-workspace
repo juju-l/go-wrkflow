@@ -1,0 +1,31 @@
+{
+  "folders": [{
+      "path": ".\\."
+  }],
+  "settings": {
+    "files.eol": "\n",
+    "[go]": { "editor.formatOnSave": false },
+    "editor.mouseWheelZoom": true
+  },
+  "launch": {
+    "version": "0.2.0",
+    "configurations": [
+     {
+      "cwd": "../../.", //-
+      "args": [/*"--help",*/],
+      "request": "launch",
+      "type": "go",
+      "program": "${fileDirname}",
+      "env": {"BASEURL":"https://api.github.com/repos/owner#/___","ALI_ACCESS_KEY":"","TF_VAR_":"","GRPC_GO_LOG_SEVERITY_LEVEL":"error","TF_VAR_plf":"ali","BE_TYPE":"oss","BE_PRE":"test","GRPC_GO_LOG_VERBOSITY_LEVEL":"","GODEBUG":"http2debug=","ALI_SECRETS":"","TOKEN":"ghp_...................................x"},
+      "name": "_"
+     }
+    ],
+    "___-_": "..."
+  },
+  "env": {
+    "_": "invalid"
+  },
+  "tasks": {
+      "version": "2.0.0"
+  }
+}

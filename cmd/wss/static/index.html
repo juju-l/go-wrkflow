@@ -1,0 +1,720 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>wrkflow 流程进度台</title>
+  <style>
+    :root {
+      --bg: #eef1f5;
+      --card: #ffffff;
+      --border: #e2e5ea;
+      --text: #1f2733;
+      --muted: #6b7480;
+      --accent: #2563eb;
+
+      --c-pending: #cbd5e1;
+      --c-waiting: #f59e0b;
+      --c-running: #3b82f6;
+      --c-succeeded: #22c55e;
+      --c-failed: #ef4444;
+      --c-skipped: #94a3b8;
+      --c-suspended: #8b5cf6;
+      --c-terminated: #475569;
+      --c-timeout: #d946ef;
+      --c-resumed: #14b8a6;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      height: 100%;
+      margin: 0;
+      overflow: auto;
+      min-width: 1024px;
+      min-height: 576px;
+    }
+    body {
+      font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* ---- 顶部控制栏 ---- */
+    .top {
+      flex: 0 0 auto;
+      background: var(--card);
+      border-bottom: 1px solid var(--border);
+      padding: 8px 16px;
+    }
+    .top h1 { margin: 0 0 6px; font-size: 14px; }
+    .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    label { font-size: 11px; color: var(--muted); display: block; margin-bottom: 3px; }
+    input {
+      padding: 5px 8px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-size: 12px;
+      min-width: 100px;
+      background: #fff;
+    }
+    button {
+      padding: 6px 11px;
+      border: none;
+      border-radius: 6px;
+      font-size: 12px;
+      cursor: pointer;
+      background: var(--accent);
+      color: #fff;
+    }
+    button.secondary { background: #eef1f5; color: var(--text); }
+    .status-line { display: flex; gap: 16px; align-items: center; margin-top: 6px; font-size: 11px; }
+    .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--muted); display: inline-block; }
+    .dot.on { background: var(--c-succeeded); }
+    .dot.off { background: var(--c-failed); }
+    .meta { color: var(--muted); font-size: 13px; }
+
+    /* ---- 主区域：左 / 中 / 右 三栏 ---- */
+    .main {
+      flex: 1 1 auto; min-height: 0;
+      display: flex; flex-direction: row; gap: 12px;
+      padding: 12px 16px 0;
+    }
+    .side {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      min-height: 0;
+      padding: 12px;
+    }
+    /* 左栏创建实例：窄于右栏；右栏留空占位、稍宽。 */
+    .side-left { flex: 0 0 156px; }
+    .side-right { flex: 0 0 200px; }
+    .side-left .field { margin-bottom: 10px; }
+    .side-left input { width: 100%; }
+    .side-left button { width: 100%; }
+    .panel {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      flex: 1 1 0;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      padding: 12px 14px;
+    }
+    .panel-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-bottom: 8px; }
+    .panel-title { font-size: 14px; font-weight: 600; }
+    .panel-sub { font-size: 12px; color: var(--muted); margin-top: 4px; }
+
+    /* 图例（右上角） */
+    .legend { display: flex; flex-wrap: wrap; gap: 8px 12px; justify-content: flex-end; max-width: 60%; }
+    .legend .lg { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: var(--muted); }
+    .legend .sw { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+
+    /* 底部全局状态栏（最新事件通知） */
+    .statusbar {
+      flex: 0 0 auto;
+      background: var(--card);
+      border-top: 1px solid var(--border);
+      padding: 8px 16px;
+      display: flex; align-items: center; gap: 12px;
+    }
+    .sb-label { font-size: 12px; font-weight: 600; white-space: nowrap; }
+    .sb-body {
+      display: flex; flex-wrap: wrap; gap: 14px; align-items: center;
+      font-size: 11px; color: var(--muted); flex: 1 1 auto; min-width: 0;
+    }
+    .sb-body .v { color: var(--text); font-weight: 600; }
+    .sb-body pre { margin: 0; white-space: pre-wrap; word-break: break-all; max-width: 240px; }
+
+    /* ---- 横向步骤链 ---- */
+    .flow-body { flex: 1 1 auto; min-height: 0; overflow-x: auto; overflow-y: auto; }
+    .groups { display: flex; flex-direction: column; gap: 6px; padding: 2px; }
+    .group-title { font-size: 11px; font-weight: 600; margin-bottom: 3px; display: flex; align-items: center; gap: 8px; }
+    .group-title .g-tag { font-size: 10px; color: #fff; background: var(--muted); border-radius: 5px; padding: 2px 7px; }
+    .chain { display: flex; align-items: flex-start; gap: 0; flex-wrap: nowrap; }
+    .node {
+      position: relative;
+      display: flex; flex-direction: column; align-items: center; gap: 3px;
+      min-width: 78px;
+      cursor: default;
+    }
+    .node .circle {
+      width: 24px; height: 24px; border-radius: 50%;
+      display: flex; align-items: center; justify-content: center;
+      color: #fff; font-weight: 700; font-size: 11px;
+      border: 3px solid #fff; box-shadow: 0 0 0 1px var(--border);
+    }
+    .node .label { font-size: 10px; text-align: center; max-width: 80px; word-break: break-all; line-height: 1.15; }
+    .node .sub { font-size: 9px; color: var(--muted); line-height: 1.15; }
+    .node .resume-badge {
+      position: absolute; top: -4px; right: 8px;
+      background: var(--c-resumed); color: #fff; font-size: 10px;
+      border-radius: 5px; padding: 1px 5px;
+    }
+    .arrow { flex: 0 0 auto; width: 24px; height: 2px; background: var(--border); position: relative; margin: 0 4px; margin-top: 12px; }
+    .arrow::after {
+      content: ""; position: absolute; right: -1px; top: -4px;
+      border-left: 7px solid var(--border);
+      border-top: 5px solid transparent; border-bottom: 5px solid transparent;
+    }
+    .empty { color: var(--muted); text-align: center; padding: 30px 0; }
+
+    /* ---- 底部实例 Tab（标签在下）---- */
+    .tabs {
+      flex: 0 0 auto;
+      background: var(--card);
+      border-top: 1px solid var(--border);
+      padding: 8px 16px;
+      display: flex; align-items: center; gap: 10px;
+      overflow-x: auto;
+    }
+    .tabs .tabs-label { font-size: 12px; color: var(--muted); white-space: nowrap; }
+    .tab {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 6px 12px; border: 1px solid var(--border); border-radius: 8px;
+      background: #f7f8fa; font-size: 12px; cursor: pointer; white-space: nowrap;
+    }
+    .tab.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+    .tab .t-dot { width: 9px; height: 9px; border-radius: 50%; }
+    .tab .t-id { font-family: ui-monospace, monospace; font-size: 12px; }
+    .tab .t-status { font-size: 11px; opacity: .85; }
+
+    /* ---- 悬停 tooltip ---- */
+    #tooltip {
+      position: fixed; z-index: 1000; max-width: 340px;
+      background: #1f2733; color: #f1f5f9; border-radius: 8px;
+      padding: 10px 12px; font-size: 12px; line-height: 1.6;
+      pointer-events: none; box-shadow: 0 8px 24px rgba(0,0,0,.25); display: none;
+    }
+    #tooltip .tt-title { font-weight: 600; margin-bottom: 4px; }
+    #tooltip .tt-row { display: flex; gap: 6px; }
+    #tooltip .tt-k { color: #94a3b8; min-width: 56px; }
+    #tooltip pre { margin: 2px 0 0; white-space: pre-wrap; word-break: break-all; font-family: inherit; }
+  </style>
+</head>
+<body>
+  <div class="top">
+    <h1>wrkflow 流程进度台</h1>
+    <div class="row">
+      <div>
+        <label>服务地址 host</label>
+        <input id="host" value="127.0.0.1:8080" />
+      </div>
+      <div>
+        <label>实例 ID（可选，留空看全量）</label>
+        <input id="instance" placeholder="实例 UUID" />
+      </div>
+      <div>
+        <label>节点 ID（可选）</label>
+        <input id="node" placeholder="节点 ID" />
+      </div>
+      <div>
+        <label>事件类型（逗号分隔）</label>
+        <input id="type" placeholder="NodeSucceeded,NodeFailed" />
+      </div>
+      <div>
+        <label>补发起点 since（可选）</label>
+        <input id="since" type="datetime-local" />
+      </div>
+      <div style="align-self: flex-end;">
+        <button id="connect">连接</button>
+        <button id="disconnect" class="secondary">断开</button>
+      </div>
+    </div>
+    <div class="status-line">
+      <span class="status"><span id="dot" class="dot"></span><span id="statusText">未连接</span></span>
+      <span class="meta">收到事件：<span id="count">0</span></span>
+      <span class="meta" id="modeText">全量模式</span>
+    </div>
+  </div>
+
+  <div class="main">
+    <div class="side side-left">
+      <div class="panel-title" style="margin-bottom:12px;">创建实例</div>
+      <div class="field">
+        <label>模板 ID</label>
+        <input id="templateId" placeholder="模板 UUID" />
+      </div>
+      <button id="createBtn" class="secondary">创建实例</button>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <div>
+          <div class="panel-title" id="panelTitle">流程进度</div>
+          <div class="panel-sub" id="panelSub">连接后展示实例任务链</div>
+        </div>
+        <div class="legend" id="legend"></div>
+      </div>
+
+      <div class="flow-body">
+        <div id="groups" class="groups"><div class="empty">暂无进度数据</div></div>
+      </div>
+    </div>
+
+    <div class="side side-right"></div>
+  </div>
+
+  <div class="tabs">
+    <span class="tabs-label">进行中实例：</span>
+    <div id="tabBar" style="display:flex;gap:10px;overflow-x:auto;"></div>
+  </div>
+
+  <div class="statusbar">
+    <span class="sb-label">最新事件</span>
+    <div id="latest" class="sb-body"><span class="meta">暂无事件</span></div>
+  </div>
+
+  <div id="tooltip"></div>
+
+  <script>
+    let ws = null;
+    let count = 0;
+    let detail = null;            // 当前实例详情（节点状态 map）
+    let nodesById = new Map();
+    let tplStages = [];           // 模板骨架 Stage→Step→Task
+    let instances = [];           // 全量进行中实例
+    let activeInstance = "";       // 当前激活实例 ID
+    let lastEvent = null;
+    let refreshTimer = null;
+
+    const $ = (id) => document.getElementById(id);
+    const tooltip = $("tooltip");
+
+    // 状态 → 颜色（鲜艳、可区分）。
+    const COLORS = {
+      Pending: "#cbd5e1",
+      WaitingDepends: "#f59e0b",
+      Running: "#3b82f6",
+      Succeeded: "#22c55e",
+      Failed: "#ef4444",
+      Skipped: "#94a3b8",
+      Suspended: "#8b5cf6",
+      Terminated: "#475569",
+      Timeout: "#d946ef",
+      Resumed: "#14b8a6",
+    };
+    // 图例顺序与文案。
+    const LEGEND = [
+      ["Running", "运行中"], ["Succeeded", "成功"], ["Failed", "出错"],
+      ["Timeout", "超时"], ["Suspended", "休眠/挂起"], ["Resumed", "已唤醒"],
+      ["WaitingDepends", "等待依赖"], ["Skipped", "跳过"], ["Pending", "待执行"],
+      ["Terminated", "终止/取消"],
+    ];
+
+    function fmtTime(ts) { return ts ? new Date(ts).toLocaleTimeString() : "-"; }
+    function fmtMs(ms) { return ms == null ? "-" : `${ms}ms`; }
+    function safeJson(v) {
+      if (v == null) return "-";
+      const s = typeof v === "string" ? v : JSON.stringify(v);
+      return s === "" ? "-" : s;
+    }
+    // 超时：节点失败且错误信息含 timeout。
+    function isTimeout(node) { return node.status === "Failed" && /timeout/i.test(node.err || ""); }
+
+    function statusColor(node) {
+      if (isTimeout(node)) return COLORS.Timeout;
+      return COLORS[node.status] || COLORS.Pending;
+    }
+
+    function renderLegend() {
+      const box = $("legend");
+      box.innerHTML = "";
+      LEGEND.forEach(([key, label]) => {
+        const item = document.createElement("span");
+        item.className = "lg";
+        const sw = document.createElement("span");
+        sw.className = "sw";
+        sw.style.background = COLORS[key];
+        const tx = document.createElement("span");
+        tx.textContent = label;
+        item.appendChild(sw);
+        item.appendChild(tx);
+        box.appendChild(item);
+      });
+    }
+
+    // ---- 数据拉取 ----
+    async function fetchJSON(url) {
+      const resp = await fetch(url);
+      if (!resp.ok) throw new Error("HTTP " + resp.status);
+      return resp.json();
+    }
+
+    async function fetchInstanceList() {
+      const host = $("host").value.trim();
+      const data = await fetchJSON(`http://${host}/api/v1/instances?page=1&size=100`);
+      instances = (data.list || []).filter((i) => i.status === "Running" || i.status === "Suspended");
+      // 全量模式未指定实例时，默认预览第一个进行中实例。
+      if (!activeInstance && instances.length) activeInstance = instances[0].id;
+      renderTabs();
+      if (activeInstance) fetchDetail(activeInstance).catch(() => {});
+    }
+
+    async function fetchDetail(instanceId) {
+      const host = $("host").value.trim();
+      detail = await fetchJSON(`http://${host}/api/v1/instances/${instanceId}`);
+      nodesById = new Map();
+      (detail.nodes || []).forEach((n) => nodesById.set(n.id, n));
+      // 按模板拉步骤骨架；失败则退回详情已有节点。
+      tplStages = [];
+      if (detail.templateId) {
+        try {
+          const tpl = await fetchJSON(`http://${host}/api/v1/templates/${detail.templateId}`);
+          tplStages = tpl.stages || [];
+        } catch (e) { /* 骨架缺失时用详情节点兜底 */ }
+      }
+      renderFlow();
+    }
+
+    function scheduleRefresh(instanceId) {
+      if (refreshTimer) clearTimeout(refreshTimer);
+      refreshTimer = setTimeout(() => {
+        if (instanceId) fetchDetail(instanceId).catch(() => {});
+        fetchInstanceList().catch(() => {});
+      }, 300);
+    }
+
+    // ---- 底部 Tab 渲染 ----
+    function renderTabs() {
+      const bar = $("tabBar");
+      bar.innerHTML = "";
+      if (instances.length === 0) {
+        const empty = document.createElement("span");
+        empty.className = "meta";
+        empty.textContent = "暂无进行中实例";
+        bar.appendChild(empty);
+        return;
+      }
+      instances.forEach((inst) => {
+        const tab = document.createElement("div");
+        tab.className = "tab" + (inst.id === activeInstance ? " active" : "");
+        const dot = document.createElement("span");
+        dot.className = "t-dot";
+        dot.style.background = inst.status === "Suspended" ? COLORS.Suspended : COLORS.Running;
+        const id = document.createElement("span");
+        id.className = "t-id";
+        id.textContent = inst.id;
+        const st = document.createElement("span");
+        st.className = "t-status";
+        st.textContent = inst.status;
+        tab.appendChild(dot);
+        tab.appendChild(id);
+        tab.appendChild(st);
+        tab.onclick = () => { selectInstance(inst.id); };
+        bar.appendChild(tab);
+      });
+    }
+
+    async function selectInstance(id) {
+      activeInstance = id;
+      $("instance").value = id;
+      setMode();
+      renderTabs();
+      await fetchDetail(id);
+    }
+
+    // ---- 横向步骤链渲染 ----
+    function collectTasks(stage) {
+      // 摊平一个 Stage 下所有 Step 的 Task，保留顺序。
+      const tasks = [];
+      (stage.children || []).forEach((step) => {
+        (step.children || []).forEach((t) => tasks.push(t));
+      });
+      return tasks;
+    }
+
+    function renderFlow() {
+      const groups = $("groups");
+      groups.innerHTML = "";
+
+      if (!detail) {
+        groups.innerHTML = '<div class="empty">连接后展示实例任务链</div>';
+        return;
+      }
+      $("panelTitle").textContent = "流程进度 · " + (detail.id || "");
+      $("panelSub").textContent = `状态 ${detail.status}　模板 ${detail.templateId || "-"}`;
+
+      // 骨架分组；无骨架时用详情节点兜底分组。
+      let stages = tplStages;
+      if (!stages || stages.length === 0) stages = fallbackStages();
+
+      if (stages.length === 0) {
+        groups.innerHTML = '<div class="empty">暂无节点数据</div>';
+        return;
+      }
+
+      stages.forEach((stage) => {
+        const group = document.createElement("div");
+        group.className = "group";
+
+        const title = document.createElement("div");
+        title.className = "group-title";
+        const tag = document.createElement("span");
+        tag.className = "g-tag";
+        tag.textContent = stage.level || "Stage";
+        const name = document.createElement("span");
+        name.textContent = stage.desc || stage.id;
+        title.appendChild(tag);
+        title.appendChild(name);
+        group.appendChild(title);
+
+        const chain = document.createElement("div");
+        chain.className = "chain";
+
+        const tasks = collectTasks(stage);
+        tasks.forEach((task, idx) => {
+          const node = nodesById.get(task.id) || {
+            id: task.id, level: "Task", status: "Pending",
+            desc: task.desc, acts: [], isResume: false,
+          };
+          chain.appendChild(buildNode(node));
+          if (idx < tasks.length - 1) chain.appendChild(buildArrow());
+        });
+        group.appendChild(chain);
+        groups.appendChild(group);
+      });
+    }
+
+    // 骨架缺失兜底：按详情节点的 Stage/Step 层级重组。
+    function fallbackStages() {
+      const byParent = new Map();
+      const roots = [];
+      (detail.nodes || []).forEach((n) => {
+        if (!byParent.has(n.parentId)) byParent.set(n.parentId, []);
+        byParent.get(n.parentId).push(n);
+        if (!n.parentId) roots.push(n);
+      });
+      return roots.map((stage) => {
+        const stepNodes = byParent.get(stage.id) || [];
+        const children = stepNodes.map((sp) => ({
+          id: sp.id, level: sp.level, desc: sp.err || sp.id,
+          children: (byParent.get(sp.id) || []).map((t) => ({ id: t.id, level: t.level, desc: t.err || t.id })),
+        }));
+        return { id: stage.id, level: stage.level, desc: stage.err || stage.id, children };
+      });
+    }
+
+    function buildNode(node) {
+      const wrap = document.createElement("div");
+      wrap.className = "node";
+
+      const circle = document.createElement("div");
+      circle.className = "circle";
+      circle.style.background = statusColor(node);
+      circle.textContent = (node.id || "?").slice(-1).toUpperCase();
+
+      if (node.isResume) {
+        const badge = document.createElement("span");
+        badge.className = "resume-badge";
+        badge.textContent = "唤醒";
+        wrap.appendChild(badge);
+      }
+
+      const label = document.createElement("div");
+      label.className = "label";
+      label.textContent = node.id || "-";
+      const sub = document.createElement("div");
+      sub.className = "sub";
+      sub.textContent = node.status || "Pending";
+
+      wrap.appendChild(circle);
+      wrap.appendChild(label);
+      wrap.appendChild(sub);
+
+      wrap.addEventListener("mouseenter", (ev) => showNodeTooltip(ev, node));
+      wrap.addEventListener("mousemove", moveTooltip);
+      wrap.addEventListener("mouseleave", hideTooltip);
+      return wrap;
+    }
+
+    function buildArrow() {
+      const a = document.createElement("div");
+      a.className = "arrow";
+      return a;
+    }
+
+    // ---- tooltip ----
+    function row(k, v) {
+      const r = document.createElement("div");
+      r.className = "tt-row";
+      const kEl = document.createElement("span");
+      kEl.className = "tt-k";
+      kEl.textContent = k;
+      const vEl = document.createElement("span");
+      vEl.textContent = v == null ? "-" : v;
+      r.appendChild(kEl);
+      r.appendChild(vEl);
+      return r;
+    }
+
+    function showNodeTooltip(ev, node) {
+      tooltip.innerHTML = "";
+      const title = document.createElement("div");
+      title.className = "tt-title";
+      title.textContent = "节点 " + (node.id || "-");
+      tooltip.appendChild(title);
+      tooltip.appendChild(row("层级", node.level));
+      tooltip.appendChild(row("状态", node.status));
+      if (node.isResume) tooltip.appendChild(row("恢复", "已唤醒"));
+      if (isTimeout(node)) tooltip.appendChild(row("类型", "超时"));
+      tooltip.appendChild(row("耗时", fmtMs(node.costMs)));
+      tooltip.appendChild(row("错误", node.err || "-"));
+      const out = document.createElement("div");
+      out.className = "tt-row";
+      const ok = document.createElement("span");
+      ok.className = "tt-k";
+      ok.textContent = "输出";
+      const ov = document.createElement("pre");
+      ov.textContent = safeJson(node.output);
+      out.appendChild(ok);
+      out.appendChild(ov);
+      tooltip.appendChild(out);
+      if (node.acts && node.acts.length) {
+        const acts = document.createElement("div");
+        acts.className = "tt-row";
+        const ak = document.createElement("span");
+        ak.className = "tt-k";
+        ak.textContent = "动作";
+        const av = document.createElement("span");
+        av.textContent = node.acts.map((a) => `${a.name || a.kind}(${a.status})`).join("、");
+        acts.appendChild(ak);
+        acts.appendChild(av);
+        tooltip.appendChild(acts);
+      }
+      tooltip.style.display = "block";
+      moveTooltip(ev);
+    }
+
+    function moveTooltip(ev) {
+      const pad = 14;
+      let x = ev.clientX + pad;
+      let y = ev.clientY + pad;
+      const rect = tooltip.getBoundingClientRect();
+      if (x + rect.width > window.innerWidth - 8) x = ev.clientX - rect.width - pad;
+      if (y + rect.height > window.innerHeight - 8) y = ev.clientY - rect.height - pad;
+      tooltip.style.left = x + "px";
+      tooltip.style.top = y + "px";
+    }
+    function hideTooltip() { tooltip.style.display = "none"; }
+
+    // ---- 最新状态栏 ----
+    function renderLatest(evt) {
+      const box = $("latest");
+      box.innerHTML = "";
+      const items = [
+        ["时间", fmtTime(evt.timestamp)],
+        ["类型", evt.type || "-"],
+        ["实例", evt.instanceId || "-"],
+        ["主机", evt.host || "-"],
+        ["节点", evt.nodeId || "-"],
+        ["动作", evt.actKind || "-"],
+      ];
+      items.forEach(([k, v]) => {
+        const it = document.createElement("div");
+        const kEl = document.createElement("span");
+        kEl.className = "meta";
+        kEl.textContent = k + "：";
+        const vEl = document.createElement("span");
+        vEl.className = "v";
+        vEl.textContent = v;
+        it.appendChild(kEl);
+        it.appendChild(vEl);
+        box.appendChild(it);
+      });
+      const payload = safeJson(evt.payload);
+      if (payload !== "-") {
+        const it = document.createElement("div");
+        const kEl = document.createElement("span");
+        kEl.className = "meta";
+        kEl.textContent = "载荷：";
+        const vEl = document.createElement("pre");
+        vEl.textContent = payload;
+        it.appendChild(kEl);
+        it.appendChild(vEl);
+        box.appendChild(it);
+      }
+    }
+
+    // ---- WS ----
+    function buildURL() {
+      const host = $("host").value.trim();
+      const proto = location.protocol === "https:" ? "wss" : "ws";
+      const url = new URL(`${proto}://${host}/ws/events`);
+      const instance = $("instance").value.trim();
+      const node = $("node").value.trim();
+      const type = $("type").value.trim();
+      const since = $("since").value;
+      if (instance) url.searchParams.set("instance", instance);
+      if (node) url.searchParams.set("node", node);
+      if (type) url.searchParams.set("type", type);
+      if (since) url.searchParams.set("since", new Date(since).toISOString());
+      return url.toString();
+    }
+
+    function setMode() {
+      const inst = $("instance").value.trim();
+      $("modeText").textContent = inst ? "单实例模式" : "全量模式";
+    }
+
+    async function connect() {
+      if (ws) ws.close();
+      setMode();
+      const url = buildURL();
+      ws = new WebSocket(url);
+
+      ws.onopen = () => {
+        $("dot").className = "dot on";
+        $("statusText").textContent = "已连接";
+        fetchInstanceList().catch(() => {});
+        const inst = $("instance").value.trim();
+        if (inst) { activeInstance = inst; fetchDetail(inst).catch(() => {}); }
+        else { activeInstance = ""; }
+      };
+      ws.onmessage = (ev) => {
+        try {
+          const evt = JSON.parse(ev.data);
+          lastEvent = evt;
+          count++;
+          $("count").textContent = count;
+          renderLatest(evt);
+          scheduleRefresh(evt.instanceId || activeInstance);
+        } catch (e) { /* 忽略解析失败帧 */ }
+      };
+      ws.onerror = () => { $("dot").className = "dot off"; $("statusText").textContent = "连接错误"; };
+      ws.onclose = () => { $("dot").className = "dot off"; $("statusText").textContent = "已断开"; ws = null; };
+    }
+
+    function disconnect() { if (ws) ws.close(); }
+
+    $("connect").onclick = connect;
+    $("disconnect").onclick = disconnect;
+    $("instance").addEventListener("input", setMode);
+
+    $("createBtn").onclick = async () => {
+      const host = $("host").value.trim();
+      const templateId = $("templateId").value.trim();
+      if (!host || !templateId) return;
+      try {
+        const resp = await fetch(`http://${host}/api/v1/instances`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ templateId })
+        });
+        const data = await resp.json();
+        if (data.instanceId) {
+          $("instance").value = data.instanceId;
+          activeInstance = data.instanceId;
+          setMode();
+          await fetchDetail(data.instanceId);
+        }
+      } catch (e) { /* 忽略 */ }
+    };
+
+    renderLegend();
+    setMode();
+  </script>
+</body>
+</html>

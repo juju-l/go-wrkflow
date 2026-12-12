@@ -1,0 +1,237 @@
+package repository
+
+import (
+	"errors"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"vipex.cc/wkf/app/vipex.cc/wkf/v1"
+)
+
+// MemoryRepository 内存实现，后续可替换 DB/Redis 后端
+type MemoryRepository struct {
+	mu        sync.RWMutex
+	templates map[v1.TemplateID][]*v1.TemplateRecord
+	instances map[v1.InstanceID]*v1.InstanceRecord
+}
+
+func NewMemory() *MemoryRepository {
+	return &MemoryRepository{
+		templates: make(map[v1.TemplateID][]*v1.TemplateRecord),
+		instances: make(map[v1.InstanceID]*v1.InstanceRecord),
+	}
+}
+
+var _ v1.Repository = (*MemoryRepository)(nil)
+
+// SaveTemplate 按唯一键 (ID, Description, Version) 写入；已存在则更新，保留 CreTime。
+func (m *MemoryRepository) SaveTemplate(tpl *v1.TemplateRecord) error {
+	if tpl == nil {
+		return errors.New("template record is nil")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	now := time.Now()
+	list := m.templates[tpl.ID]
+	for _, rec := range list {
+		if rec.Description == tpl.Description && rec.Version == tpl.Version {
+			rec.APIVersion = tpl.APIVersion
+			rec.Content = tpl.Content
+			rec.UpTime = now
+			return nil
+		}
+	}
+	if tpl.CreTime.IsZero() {
+		tpl.CreTime = now
+	}
+	tpl.UpTime = now
+	m.templates[tpl.ID] = append(list, tpl)
+	return nil
+}
+
+// LoadTemplate 按唯一键查询；不存在返回 v1.ErrNotFound。
+func (m *MemoryRepository) LoadTemplate(id v1.TemplateID, version string, description string) (*v1.TemplateRecord, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, rec := range m.templates[id] {
+		if rec.Version == version && rec.Description == description {
+			cp := *rec
+			return &cp, nil
+		}
+	}
+	return nil, v1.ErrNotFound
+}
+
+// QueryTemplates 列出某 ID 的全部历史版本，按创建时间升序。
+func (m *MemoryRepository) QueryTemplates(id v1.TemplateID) ([]*v1.TemplateRecord, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	list := m.templates[id]
+	out := make([]*v1.TemplateRecord, 0, len(list))
+	for _, rec := range list {
+		cp := *rec
+		out = append(out, &cp)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreTime.Before(out[j].CreTime) })
+	return out, nil
+}
+
+// QueryAllTemplates 列出全部模板记录（跨 ID），按模板 ID、创建时间升序。
+func (m *MemoryRepository) QueryAllTemplates() ([]*v1.TemplateRecord, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]*v1.TemplateRecord, 0)
+	for _, list := range m.templates {
+		for _, rec := range list {
+			cp := *rec
+			out = append(out, &cp)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].ID != out[j].ID {
+			return out[i].ID < out[j].ID
+		}
+		return out[i].CreTime.Before(out[j].CreTime)
+	})
+	return out, nil
+}
+
+// SaveInstance 实例 upsert。
+func (m *MemoryRepository) SaveInstance(inst *v1.InstanceRecord) error {
+	if inst == nil {
+		return errors.New("instance record is nil")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now()
+	if inst.CreTime.IsZero() {
+		inst.CreTime = now
+	}
+	inst.UpTime = now
+	m.instances[inst.ID] = inst
+	return nil
+}
+
+// LoadInstance 按 ID 查询；不存在返回 v1.ErrNotFound。
+func (m *MemoryRepository) LoadInstance(id v1.InstanceID) (*v1.InstanceRecord, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	inst, ok := m.instances[id]
+	if !ok {
+		return nil, v1.ErrNotFound
+	}
+	cp := *inst
+	return &cp, nil
+}
+
+// QueryInstances 按模板/状态/关键字过滤并分页，按创建时间升序。
+func (m *MemoryRepository) QueryInstances(q v1.InstanceQuery) ([]*v1.InstanceRecord, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	filtered := m.filterLocked(q)
+
+	page, size := q.Page, q.Size
+	if page <= 0 {
+		page = 1
+	}
+	if size <= 0 {
+		size = len(filtered)
+	}
+	start := (page - 1) * size
+	if start > len(filtered) {
+		return filtered[:0], nil
+	}
+	end := start + size
+	if end > len(filtered) {
+		end = len(filtered)
+	}
+	return filtered[start:end], nil
+}
+
+// CountInstances 返回满足过滤条件的实例总数（不分页）。
+func (m *MemoryRepository) CountInstances(q v1.InstanceQuery) (int, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return len(m.filterLocked(q)), nil
+}
+
+// filterLocked 按模板/状态/关键字过滤实例并按创建时间升序；调用方须持读锁。
+func (m *MemoryRepository) filterLocked(q v1.InstanceQuery) []*v1.InstanceRecord {
+	filtered := make([]*v1.InstanceRecord, 0, len(m.instances))
+	kw := strings.ToLower(q.Keyword)
+	for _, inst := range m.instances {
+		if q.TemplateID != "" && inst.TemplateID != q.TemplateID {
+			continue
+		}
+		if q.Status != "" && inst.Status != q.Status {
+			continue
+		}
+		if kw != "" && !strings.Contains(strings.ToLower(inst.Reason), kw) {
+			continue
+		}
+		cp := *inst
+		filtered = append(filtered, &cp)
+	}
+
+	sort.Slice(filtered, func(i, j int) bool { return filtered[i].CreTime.Before(filtered[j].CreTime) })
+	return filtered
+}
+
+// SaveNodeState 定位所属实例，按节点 ID 更新或追加节点；实例不存在返回 v1.ErrNotFound。
+func (m *MemoryRepository) SaveNodeState(node *v1.NodeRecord) error {
+	if node == nil {
+		return errors.New("node record is nil")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	inst, ok := m.instances[node.InstanceID]
+	if !ok {
+		return v1.ErrNotFound
+	}
+	for i, n := range inst.Nodes {
+		if n.ID == node.ID {
+			inst.Nodes[i] = node
+			return nil
+		}
+	}
+	inst.Nodes = append(inst.Nodes, node)
+	return nil
+}
+
+// LoadNodeStates 返回实例全部节点；实例不存在返回 v1.ErrNotFound。
+func (m *MemoryRepository) LoadNodeStates(id v1.InstanceID) ([]*v1.NodeRecord, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	inst, ok := m.instances[id]
+	if !ok {
+		return nil, v1.ErrNotFound
+	}
+	out := make([]*v1.NodeRecord, 0, len(inst.Nodes))
+	for _, n := range inst.Nodes {
+		cp := *n
+		out = append(out, &cp)
+	}
+	return out, nil
+}
+
+// SaveContext 合并上下文变量到实例 Vars；实例不存在返回 v1.ErrNotFound。
+func (m *MemoryRepository) SaveContext(id v1.InstanceID, vars map[string]any) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	inst, ok := m.instances[id]
+	if !ok {
+		return v1.ErrNotFound
+	}
+	if inst.Vars == nil {
+		inst.Vars = make(map[string]any)
+	}
+	for k, v := range vars {
+		inst.Vars[k] = v
+	}
+	return nil
+}

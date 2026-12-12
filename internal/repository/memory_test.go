@@ -1,0 +1,140 @@
+package repository
+
+import (
+	"testing"
+
+	"vipex.cc/wkf/app/vipex.cc/wkf/v1"
+)
+
+func newTemplate(id, desc, ver string) *v1.TemplateRecord {
+	return &v1.TemplateRecord{
+		ID:          v1.TemplateID(id),
+		Description: desc,
+		Version:     ver,
+		APIVersion:  "v1",
+		Content:     "{}",
+	}
+}
+
+func newInstance(id, tplID, status string) *v1.InstanceRecord {
+	return &v1.InstanceRecord{
+		ID:         v1.InstanceID(id),
+		TemplateID: v1.TemplateID(tplID),
+		Status:     v1.InstanceStatus(status),
+	}
+}
+
+func TestTemplateSaveLoad(t *testing.T) {
+	repo := NewMemory()
+	repo.SaveTemplate(newTemplate("flow-a", "下单", "1.0.0"))
+	repo.SaveTemplate(newTemplate("flow-a", "下单", "1.1.0"))
+
+	rec, err := repo.LoadTemplate("flow-a", "1.1.0", "下单")
+	if err != nil {
+		t.Fatalf("load template failed: %v", err)
+	}
+	if rec.Version != "1.1.0" {
+		t.Fatalf("version mismatch: %s", rec.Version)
+	}
+
+	if _, err := repo.LoadTemplate("flow-a", "9.9.9", "下单"); err != v1.ErrNotFound {
+		t.Fatalf("expected ErrNotFound, got %v", err)
+	}
+
+	all, err := repo.QueryTemplates("flow-a")
+	if err != nil || len(all) != 2 {
+		t.Fatalf("query templates count mismatch: %d, err=%v", len(all), err)
+	}
+}
+
+func TestInstanceSaveLoad(t *testing.T) {
+	repo := NewMemory()
+	repo.SaveInstance(newInstance("inst-1", "flow-a", "Running"))
+
+	inst, err := repo.LoadInstance("inst-1")
+	if err != nil {
+		t.Fatalf("load instance failed: %v", err)
+	}
+	if inst.TemplateID != "flow-a" {
+		t.Fatalf("template id mismatch: %s", inst.TemplateID)
+	}
+
+	if _, err := repo.LoadInstance("inst-x"); err != v1.ErrNotFound {
+		t.Fatalf("expected ErrNotFound, got %v", err)
+	}
+}
+
+func TestQueryInstancesFilterAndPage(t *testing.T) {
+	repo := NewMemory()
+	repo.SaveInstance(newInstance("i1", "flow-a", "Running"))
+	repo.SaveInstance(newInstance("i2", "flow-a", "Failed"))
+	repo.SaveInstance(newInstance("i3", "flow-b", "Running"))
+
+	running, _ := repo.QueryInstances(v1.InstanceQuery{Status: "Running"})
+	if len(running) != 2 {
+		t.Fatalf("running count mismatch: %d", len(running))
+	}
+
+	byTpl, _ := repo.QueryInstances(v1.InstanceQuery{TemplateID: "flow-a"})
+	if len(byTpl) != 2 {
+		t.Fatalf("template filter count mismatch: %d", len(byTpl))
+	}
+
+	page1, _ := repo.QueryInstances(v1.InstanceQuery{Page: 1, Size: 2})
+	if len(page1) != 2 {
+		t.Fatalf("page1 count mismatch: %d", len(page1))
+	}
+	page2, _ := repo.QueryInstances(v1.InstanceQuery{Page: 2, Size: 2})
+	if len(page2) != 1 {
+		t.Fatalf("page2 count mismatch: %d", len(page2))
+	}
+}
+
+func TestNodeState(t *testing.T) {
+	repo := NewMemory()
+	repo.SaveInstance(newInstance("inst-1", "flow-a", "Running"))
+
+	n1 := &v1.NodeRecord{InstanceID: "inst-1", ID: "n1", Status: v1.NodePending}
+	if err := repo.SaveNodeState(n1); err != nil {
+		t.Fatalf("save node failed: %v", err)
+	}
+
+	n1.Status = v1.NodeSucceeded
+	if err := repo.SaveNodeState(n1); err != nil {
+		t.Fatalf("update node failed: %v", err)
+	}
+
+	nodes, err := repo.LoadNodeStates("inst-1")
+	if err != nil {
+		t.Fatalf("load nodes failed: %v", err)
+	}
+	if len(nodes) != 1 || nodes[0].Status != v1.NodeSucceeded {
+		t.Fatalf("node state mismatch: %+v", nodes)
+	}
+
+	ghost := &v1.NodeRecord{InstanceID: "inst-x", ID: "nx"}
+	if err := repo.SaveNodeState(ghost); err != v1.ErrNotFound {
+		t.Fatalf("expected ErrNotFound, got %v", err)
+	}
+}
+
+func TestSaveContext(t *testing.T) {
+	repo := NewMemory()
+	repo.SaveInstance(newInstance("inst-1", "flow-a", "Running"))
+
+	if err := repo.SaveContext("inst-1", map[string]any{"a": 1}); err != nil {
+		t.Fatalf("save context failed: %v", err)
+	}
+	if err := repo.SaveContext("inst-1", map[string]any{"b": 2}); err != nil {
+		t.Fatalf("merge context failed: %v", err)
+	}
+
+	inst, _ := repo.LoadInstance("inst-1")
+	if inst.Vars["a"] != 1 || inst.Vars["b"] != 2 {
+		t.Fatalf("vars mismatch: %+v", inst.Vars)
+	}
+
+	if err := repo.SaveContext("inst-x", map[string]any{"c": 3}); err != v1.ErrNotFound {
+		t.Fatalf("expected ErrNotFound, got %v", err)
+	}
+}

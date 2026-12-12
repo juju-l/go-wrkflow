@@ -1,0 +1,96 @@
+package v1
+
+import (
+	"errors"
+	"time"
+)
+
+type EventType string
+
+const (
+	// 系统事件
+	EventSystemStarted EventType = "SystemStarted"
+	EventSystemStopped EventType = "SystemStopped"
+	EventSystemUnknown EventType = "SystemUnknown"
+
+	// 实例事件
+	EventInstanceStarted    EventType = "InstanceStarted"
+	EventInstanceSuspended  EventType = "InstanceSuspended"
+	EventInstanceResumed    EventType = "InstanceResumed"
+	EventInstanceCompleted  EventType = "InstanceCompleted"
+	EventInstanceFailed     EventType = "InstanceFailed"
+	EventInstanceTerminated EventType = "InstanceTerminated"
+	EventInstanceTimeout    EventType = "InstanceTimeout"
+
+	// 节点事件
+	EventNodePending        EventType = "NodePending"
+	EventNodeWaitingDepends EventType = "NodeWaitingDepends"
+	EventNodeRunning        EventType = "NodeRunning"
+	EventNodeSucceeded      EventType = "NodeSucceeded"
+	EventNodeFailed         EventType = "NodeFailed"
+	EventNodeSkipped        EventType = "NodeSkipped"
+	EventNodeSuspended      EventType = "NodeSuspended"
+	EventNodeResumed        EventType = "NodeResumed"
+	EventNodeTimeout        EventType = "NodeTimeout"
+
+	// 动作事件
+	EventActStarted   EventType = "ActStarted"
+	EventActSucceeded EventType = "ActSucceeded"
+	EventActFailed    EventType = "ActFailed"
+	EventActSkipped   EventType = "ActSkipped"
+	EventActTimeout   EventType = "ActTimeout"
+
+	// 操作审计事件
+	EventOpResume EventType = "OpResume"
+)
+
+type Event struct {
+	ID         string    `json:"id"`
+	Type       EventType `json:"type"`
+	InstanceID InstanceID `json:"instanceId"`
+	NodeID     NodeID    `json:"nodeId"`
+	ActKind    ActKind   `json:"actKind"`
+	Timestamp  time.Time `json:"timestamp"`
+	Operator   string    `json:"operator"`
+	Host       string    `json:"host"`
+	Payload    map[string]any `json:"payload"`
+}
+
+type EventBus interface {
+	Publish(evt *Event)
+	Subscribe(ch chan<- *Event) Subscription
+	Unsubscribe(sub Subscription)
+}
+
+type AuditQuery struct {
+	InstanceID InstanceID
+	Operator   string
+	Start      time.Time
+	End        time.Time
+}
+
+type AuditLogger interface {
+	Record(evt *Event)
+	Query(q AuditQuery) ([]*Event, error)
+}
+
+type LogField struct {
+	Key   string
+	Value any
+}
+
+type Logger interface {
+	Debug(msg string, fields ...LogField)
+	Info(msg string, fields ...LogField)
+	Warn(msg string, fields ...LogField)
+	Error(msg string, fields ...LogField)
+}
+
+var (
+	ErrNotFound         = errors.New("instance not found")
+	ErrExecutorNotFound = errors.New("executor not found")
+	ErrExecutorRunNil   = errors.New("executor run function is nil")
+	ErrAlreadyResumed   = errors.New("already resumed, cannot repeat execute")
+	ErrSuspended        = errors.New("node suspended, waiting for resume")
+	ErrTerminated       = errors.New("instance already terminated")
+)

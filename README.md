@@ -1,0 +1,195 @@
+# go-wrkflow
+
+Go 生产级工作流引擎。分层：`app/vipex.cc/wkf/v1` 只放模型、契约接口、记录结构与横切抽象（不含实现）；`internal` 承载全部实现。
+
+## Module
+
+```
+module vipex.cc/wkf
+go 1.23
+```
+
+v1 包导入路径：`vipex.cc/wkf/app/vipex.cc/wkf/v1`
+
+## 目录结构
+
+```
+go-wrkflow/
+├── app/vipex.cc/wkf/
+│   ├── v1/            模型 · 契约 · 记录仓储 · 视图 · 横切接口（单包，文件级拆分）
+│   │   ├── contract.go      行为契约：Engine / Executor / Registry / Subscription / Repository
+│   │   ├── cross.go         横切抽象：EventBus / Event / AuditLogger / Logger / 事件常量 / 错误变量
+│   │   ├── model.go         领域模型：FlowTpl/Stage/Step/Task/Ext/Retry/Meta/Act/Output + 标识符 + 状态枚举
+│   │   ├── persistence.go    记录结构与查询：InstanceRecord/NodeRecord/ActRecord/TemplateRecord/InstanceQuery
+│   │   ├── executor.go       执行器骨架：FuncExecutor / WrapInterrupt 与入口中断检查
+│   │   └── view.go          只读投影：Instance/Node/Act/Template View + PageQuery/PageResult
+│   ├── v2/ v3/        后续版本占位（.gitkeep）
+├── internal/
+│   ├── parser/        模板解析与校验
+│   ├── executor/      执行器注册表
+│   ├── repository/    仓储实现：内存 + 文件 JSON
+│   ├── eventbus/      全量订阅事件总线
+│   ├── audit/         操作审计记录与查询
+│   ├── logger/        结构化日志
+│   ├── runtime/       实例运行时临时态
+│   ├── engine/        核心调度器（装配上述依赖）
+│   └── scheduler/      调度器占位（定时/延迟/周期触发，待落地）
+├── util/
+│   ├── ext/           AsynCtx：实例/节点异步生命周期上下文（超时、取消、挂起、global 变量表）
+│   └── id/           零依赖 UUID v4 生成（运行期实例标识）
+├── config/            模板配置目录：启动扫描全部 .yml/.yaml 入库；内置 sleep 演示动作，其余动作需业务执行器注册
+├── cmd/
+│   ├── restapi/       业务服务端：引擎 + 总线 + 仓储，REST 资源面 + 控制面 + WS 推送端点
+│   ├── cli/           REST 客户端：命令行，轮询实例进度（代替 curl/浏览器）
+│   └── wss/           WS 客户端：内置调试页静态服务，页面连 restapi 的 /ws/events
+├── docs/
+└── go.mod
+```
+
+## 设计文档
+
+| 文档 | 内容 |
+| --- | --- |
+| `docs/engine-design.md` | 层级编排、节点/实例状态机、动作链顺序、内部组件、事件与记录写入、挂起/恢复/终止语义、定稿决策点 |
+| `docs/async-lifecycle.md` | 异步 goroutine 生命周期、Run 登记时序、等待语义、运行态结构、控制操作影响与边界限制 |
+| `docs/recovery-persistence.md` | 文件 JSON 仓储布局、记录结构、写入/加载路径、Recover 续跑规则、恢复判定矩阵与文件后端局限 |
+| `docs/design-review.md` | 架构与异步/持久化评审、风险登记册、P0/P1/P2 待办与优化空间 |
+| `docs/scheduler-design.md` | 调度器职责边界、计划模型、misfire 补偿草案（当前未实现） |
+
+## 分层约定
+
+- **Record**：给仓储实现者（持久化/运行态出入参），可变，落 `persistence.go`。
+- **View**：给 Engine 调用者（restapi 服务端 / 业务方），只读投影，落 `view.go`；`Record → View` 映射由 internal 完成。
+- **契约**：行为接口落 `contract.go`；领域模型与状态枚举落 `model.go`；横切抽象与错误变量落 `cross.go`。
+- **横切**：EventBus / AuditLogger / Logger 契约在 v1，实现在 internal。
+
+## 状态枚举
+
+- 实例：Running / Suspended / Completed / Failed / Terminated（无 Pending）
+- 节点：Pending / WaitingDepends / Running / Succeeded / Failed / Skipped / Suspended
+- 动作：Pending / Running / Succeeded / Failed / Skipped
+- 动作类别：Before / Main / After
+
+## 执行模型与超时
+
+### 异步编排
+
+`Engine.Run` 为**异步**：先落库一个 `Running` 实例、登记运行态，**立即返回实例 ID**；实例编排跑在后台 goroutine，每个 Stage 完成后回写实例，全部结束后汇总终态、落库并发布实例终态事件。
+
+调用方按需阻塞等待终结：
+
+```go
+instID, _ := e.Run(tpl, nil)
+_ = e.WaitInstance(instID, 30*time.Second) // 阻塞等待，超时返回 error
+```
+
+适合单任务 40–50 分钟、整流程需要跑完的长流程场景：触发接口不被业务动作阻塞，进度经节点/动作事件与实例查询观察。
+
+### 进度事件（中途可观察）
+
+> 实例启动时**不发** `InstanceStarted`；实例事件仅在挂起 `InstanceSuspended`、恢复 `InstanceResumed`、终止 `InstanceTerminated` 及终结汇总 `InstanceCompleted / InstanceFailed` 时发布。
+
+长流程执行期间，引擎实时向事件总线推送进行中事件，WS 订阅方与 CLI 滚动输出据此观察当前走到哪一步：
+
+| 时机 | 事件 | 携带信息 |
+| --- | --- | --- |
+| 节点（Stage/Step/Task）进入执行 | `EventNodeRunning` | 实例、节点 |
+| 单个动作开始 | `EventActStarted` | 实例、节点、动作类别 Before/Main/After |
+| 动作成功 | `EventActSucceeded` | 实例、节点、动作类别 |
+| 动作失败 / 未注册执行器 | `EventActFailed` | 实例、节点、动作类别、错误 |
+| 节点终态 | `EventNodeSucceeded / Failed / Skipped / Suspended / Timeout` | 实例、节点、错误 |
+
+节点进入 Running 时同步回写仓储，REST 轮询详情也能读到 `Running` 节点；事件同时入审计，断线重连可补发。
+
+### 超时层级
+
+| 层级 | 判定方式 | 配置 | 超时时行为 |
+| --- | --- | --- | --- |
+| 动作 Action | 动作 goroutine 监听节点子上下文 `Done()`；超时/取消即返回错误；同一节点动作链共用该节点超时 | `stage|step|task.ext.timeout`（`Act` 无独立 timeout 字段） | 动作置 Failed，发 `EventActFailed`（`EventActTimeout` 常量预留，当前未发布） |
+| 节点 Stage / Step / Task | 进入 Running 派生子 `AsynCtx.WithTimeout` 承载节点超时，超时经 `child.Done()` 打断等待；`nodeTimedOut` 留作事后兜底；`timeout == 0` 不限制 | `stage|step|task.ext.timeout` | 节点置 Failed、Err=`node timeout`，发 `EventNodeTimeout` |
+
+### 持久化与断点续跑
+
+- REST / WS 入口默认用**本地文件 JSON 仓储**（`-data` 目录，默认 `./data`）：实例、节点、动作、模板落盘，启动时加载回内存；后续可替换为 DB/Redis 后端，引擎编排不变。
+- 启动时 `Recover()` 扫描非终态实例并从断点续跑：已 `Succeeded` 的子树跳过；`Suspended` 保持等待人工 `Resume`；中断在 `Running/Pending/Failed` 的节点保留已成功后代，重跑未完成部分。
+- 模板按 **ID + Version + Description** 三键定位读回。
+- 中断节点重跑**要求业务动作幂等**（下单/扣库存等不可重复生效）；`Cancel` 置 Failed + 原因并中断后台编排，终态不引入独立 Cancelled 状态。
+
+### 已知限制
+
+- 节点超时经子上下文 `child.Done()` 中途打断动作等待；但 Go 无法强杀 goroutine，超时后底层动作仍可能继续运行直至结束，只能等其返回。
+- 实例级总 deadline 已兜底：根 `AsynCtx` 默认 72h 超时（`WithInstanceTimeout` 可覆盖），到期自动取消并回填 `instance deadline exceeded`；取消/超时已沿 Stage/Step/Task/Action 链路传播。
+- 续跑基于文件仓储；若换回内存仓储，重启后记录仍会丢失。`Cancel` 已接通（置 Failed + 原因并中断编排），仅余在跑动作 goroutine 的收尾资源清理。
+
+## 测试与手工验证
+
+### 自动化测试
+
+```
+go vet ./...
+go build ./...
+go test ./...
+```
+
+各入口单测覆盖：
+
+- `cmd/restapi`：REST 实例/模板列表/详情/404、缺失 templateId、控制路由（resume/pause/terminate）、鉴权拒绝、CORS 预检；WS 全量广播、实例/类型过滤、断线补发、鉴权拒绝。
+- `cmd/cli`：HTTP 客户端各方法解码、控制动作、HTTP 错误、终态轮询（httptest mock 服务端）。
+- `cmd/wss`：内置调试页返回。
+- `internal/engine`：成功路径、依赖跳过、挂起恢复、终止、动作超时、节点超时、Stage 超时、Step 超时、Stage 挂起、Stage 恢复子树、跨节点输出、进度事件（NodeRunning / ActStarted / ActSucceeded 顺序）。
+- `internal/parser` `executor` `repository` `audit` `eventbus`：解析校验、注册表、仓储过滤分页、审计过滤、慢订阅丢弃。
+
+### 服务端 restapi（先启动）
+
+```
+go run ./cmd/restapi -addr :8080 -config ./config
+```
+
+- 唯一持有 engine / bus / audit / repo；启动扫描 `-config` 目录全部 `.yml/.yaml` 模板入库，`Recover()` 续跑上次未完成实例。
+- REST 资源面（`:8080`）：
+  - `POST /api/v1/instances`，body `{"templateId":"<模板ID>","vars":{...}}`，异步返回 `201 {"instanceId":"..."}`（实例 ID 为 UUID）。
+  - `GET /api/v1/templates`、`GET /api/v1/templates/{id}`
+  - `GET /api/v1/instances?page=1&size=10`、`GET /api/v1/instances/{id}`
+  - 控制面：`POST /api/v1/instances/{id}/resume`（body `{"nodeId":"..."}`）、`/pause`、`/terminate`（body `{"reason":"..."}`）。
+- WS 推送面：`GET /ws/events?instance=<ID>&node=<ID>&type=<Type[,Type]>&since=<RFC3339>`。
+
+### CLI 客户端（REST 轮询）
+
+```
+go run ./cmd/cli --server http://127.0.0.1:8080 templates ls
+go run ./cmd/cli --server http://127.0.0.1:8080 instances ls
+go run ./cmd/cli run --template <id> [--vars k=v,...] [--timeout 5m] [--no-wait]
+go run ./cmd/cli resume <id> --node <nodeId>
+go run ./cmd/cli pause <id>
+go run ./cmd/cli terminate <id> [--reason ...]
+```
+
+CLI 不装配引擎，经 REST 拉取实例详情；默认 1s 间隔轮询、增量打印节点进度，到终态输出详情树。
+
+### WSS 页面客户端（WebSocket 交互）
+
+```
+go run ./cmd/wss -addr :8081
+```
+
+浏览器打开 `http://localhost:8081/`，页面作为 WS 客户端连接 restapi `:8080` 的 `/ws/events`，实时展示时间、主机、节点、动作与载荷；也可在页面填模板 ID，经 REST 在服务端创建实例。CLI / WSS 均为客户端，须先启动 restapi。
+
+## 落地状态
+
+### 已落地
+
+- parser：yaml.v3 解析 + 层级/必填/依赖校验。
+- executor：执行器注册表（注册/按名取/注销）。
+- repository：内存实现 + 文件 JSON 仓储（实例/节点/动作/模板落盘，启动回填）。
+- engine：实例创建（UUID v4 标识）、节点/动作编排、挂起/恢复/终止、事件发布、Record→View 投影、断点续跑 `Recover`、配置目录模板导入、按模板 ID 拉起实例、模板列表/详情查询。
+- eventbus：非阻塞扇出、慢订阅丢弃计数；audit：按实例/操作人/时间过滤查询。
+- util/id：零依赖 UUID v4 生成；util/ext：实例/节点异步生命周期上下文。
+
+### 待落地
+
+1. scheduler：计划模型 → 持久化/防重 → cron/延迟/周期触发与 misfire 补偿（当前占位）。
+2. 动作中断检查：已提供 `FuncExecutor` / `WrapInterrupt` 骨架与入口 ctx 检查；长任务需在动作内部循环/IO 间隙监听 `ctx.Done()`、底层请求透传 ctx。Go 不可强杀 goroutine，动作本体不监听时，取消/超时后仍会跑到自然结束。
+3. `Cancel` 收尾资源清理：在跑动作 goroutine 不可强杀，待动作返回后释放；暂停（Suspended，可恢复）与取消（Failed，不可恢复）语义已分离。
+4. 并发控制与背压：并发槽位/工作队列，限制在跑实例与下游并发。
+5. 持久化后端：DB/Redis 替换文件仓储，审计一并持久化以支撑重启后历史补发。
+6. executor 更名映射（`SetName`）与注册表一致性补全。
