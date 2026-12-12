@@ -63,7 +63,7 @@ func New(opts ...Option) *Engine {
 		registry:        executor.New(),
 		repo:            repository.NewMemory(),
 		bus:             eventbus.New(),
-		audit:           audit.New(),
+		audit:           audit.New(nil),
 		log:             logger.New(),
 		runtime:         runtime.NewStore(),
 		host:            defaultHost(),

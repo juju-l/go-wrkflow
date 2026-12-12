@@ -15,6 +15,7 @@ type MemoryRepository struct {
 	mu        sync.RWMutex
 	templates map[v1.TemplateID][]*v1.TemplateRecord
 	instances map[v1.InstanceID]*v1.InstanceRecord
+	events    []*v1.Event
 }
 
 func NewMemory() *MemoryRepository {
@@ -234,4 +235,41 @@ func (m *MemoryRepository) SaveContext(id v1.InstanceID, vars map[string]any) er
 		inst.Vars[k] = v
 	}
 	return nil
+}
+
+// SaveEvent 追加一条审计事件；nil 事件返回错误。
+func (m *MemoryRepository) SaveEvent(evt *v1.Event) error {
+	if evt == nil {
+		return errors.New("event is nil")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.events = append(m.events, evt)
+	return nil
+}
+
+// QueryEvents 按实例/操作人/时间窗过滤事件，按时间戳升序返回副本。
+func (m *MemoryRepository) QueryEvents(q v1.AuditQuery) ([]*v1.Event, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	out := make([]*v1.Event, 0, len(m.events))
+	for _, evt := range m.events {
+		if q.InstanceID != "" && evt.InstanceID != q.InstanceID {
+			continue
+		}
+		if q.Operator != "" && evt.Operator != q.Operator {
+			continue
+		}
+		if !q.Start.IsZero() && evt.Timestamp.Before(q.Start) {
+			continue
+		}
+		if !q.End.IsZero() && evt.Timestamp.After(q.End) {
+			continue
+		}
+		cp := *evt
+		out = append(out, &cp)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Timestamp.Before(out[j].Timestamp) })
+	return out, nil
 }

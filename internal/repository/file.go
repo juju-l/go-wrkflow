@@ -1,6 +1,8 @@
 package repository
 
 import (
+	"bufio"
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -18,14 +20,18 @@ type FileRepository struct {
 	mu  sync.Mutex
 }
 
-// NewFile 初始化文件仓储，确保模板/实例目录存在并加载历史记录。
+// NewFile 初始化文件仓储，确保模板/实例/事件目录存在并加载历史记录。
 func NewFile(dir string) (*FileRepository, error) {
 	tplDir := filepath.Join(dir, "templates")
 	instDir := filepath.Join(dir, "instances")
+	evtDir := filepath.Join(dir, "events")
 	if err := os.MkdirAll(tplDir, 0o755); err != nil {
 		return nil, err
 	}
 	if err := os.MkdirAll(instDir, 0o755); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(evtDir, 0o755); err != nil {
 		return nil, err
 	}
 	r := &FileRepository{MemoryRepository: NewMemory(), dir: dir}
@@ -33,6 +39,9 @@ func NewFile(dir string) (*FileRepository, error) {
 		return nil, err
 	}
 	if err := r.loadInstances(); err != nil {
+		return nil, err
+	}
+	if err := r.loadEvents(); err != nil {
 		return nil, err
 	}
 	return r, nil
@@ -84,6 +93,71 @@ func (r *FileRepository) SaveContext(id v1.InstanceID, vars map[string]any) erro
 		return err
 	}
 	return r.writeInstance(inst)
+}
+
+// SaveEvent 追加事件到内存，并按实例分文件追加写 JSONL。
+func (r *FileRepository) SaveEvent(evt *v1.Event) error {
+	if err := r.MemoryRepository.SaveEvent(evt); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.writeEvent(evt)
+}
+
+// writeEvent 将单条事件序列化为一行 JSON 追加到对应实例的 JSONL 文件。
+func (r *FileRepository) writeEvent(evt *v1.Event) error {
+	data, err := json.Marshal(evt)
+	if err != nil {
+		return err
+	}
+	name := safeName(string(evt.InstanceID))
+	if name == "" {
+		name = "_system"
+	}
+	f, err := os.OpenFile(filepath.Join(r.dir, "events", name+".jsonl"),
+		os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = f.Write(append(data, '\n'))
+	return err
+}
+
+// loadEvents 启动时扫描事件目录，逐行回填内存；查询复用内存过滤结果。
+func (r *FileRepository) loadEvents() error {
+	entries, err := os.ReadDir(filepath.Join(r.dir, "events"))
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".jsonl") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(r.dir, "events", e.Name()))
+		if err != nil {
+			return err
+		}
+		scanner := bufio.NewScanner(bytes.NewReader(data))
+		for scanner.Scan() {
+			line := bytes.TrimSpace(scanner.Bytes())
+			if len(line) == 0 {
+				continue
+			}
+			var evt v1.Event
+			if err := json.Unmarshal(line, &evt); err != nil {
+				return err
+			}
+			if err := r.MemoryRepository.SaveEvent(&evt); err != nil {
+				return err
+			}
+		}
+		if err := scanner.Err(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // writeTemplate 序列化模板到文件；文件名由三键安全化生成。

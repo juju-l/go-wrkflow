@@ -2,6 +2,7 @@ package repository
 
 import (
 	"testing"
+	"time"
 
 	"vipex.cc/wkf/app/vipex.cc/wkf/v1"
 )
@@ -136,5 +137,37 @@ func TestSaveContext(t *testing.T) {
 
 	if err := repo.SaveContext("inst-x", map[string]any{"c": 3}); err != v1.ErrNotFound {
 		t.Fatalf("expected ErrNotFound, got %v", err)
+	}
+}
+
+func TestEventsQueryFilter(t *testing.T) {
+	repo := NewMemory()
+	base := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
+
+	if err := repo.SaveEvent(&v1.Event{InstanceID: "inst-1", Operator: "alice", Timestamp: base}); err != nil {
+		t.Fatalf("save event: %v", err)
+	}
+	if err := repo.SaveEvent(&v1.Event{InstanceID: "inst-2", Operator: "alice", Timestamp: base.Add(time.Hour)}); err != nil {
+		t.Fatalf("save event: %v", err)
+	}
+	if err := repo.SaveEvent(&v1.Event{InstanceID: "inst-1", Operator: "bob", Timestamp: base.Add(2 * time.Hour)}); err != nil {
+		t.Fatalf("save event: %v", err)
+	}
+
+	byInst, err := repo.QueryEvents(v1.AuditQuery{InstanceID: "inst-1"})
+	if err != nil || len(byInst) != 2 {
+		t.Fatalf("instance filter mismatch: %d, err=%v", len(byInst), err)
+	}
+	byOp, err := repo.QueryEvents(v1.AuditQuery{Operator: "bob"})
+	if err != nil || len(byOp) != 1 || byOp[0].InstanceID != "inst-1" {
+		t.Fatalf("operator filter mismatch: %+v, err=%v", byOp, err)
+	}
+	byRange, err := repo.QueryEvents(v1.AuditQuery{Start: base.Add(-30 * time.Minute), End: base.Add(30 * time.Minute)})
+	if err != nil || len(byRange) != 1 || !byRange[0].Timestamp.Equal(base) {
+		t.Fatalf("time range filter mismatch: %+v, err=%v", byRange, err)
+	}
+
+	if err := repo.SaveEvent(nil); err == nil {
+		t.Fatalf("nil event should error")
 	}
 }

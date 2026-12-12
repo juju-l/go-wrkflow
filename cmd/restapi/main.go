@@ -28,7 +28,7 @@ func main() {
 	reg := executor.New()
 	RegisterSleep(reg)
 	bus := eventbus.New()
-	au := audit.New()
+	au := audit.New(repo)
 	// 同一总线与审计器注入引擎：引擎发布的事件由 WS 端点订阅推送，由 audit 落历史。
 	e := engine.New(
 		engine.WithRegistry(reg),

@@ -64,4 +64,8 @@ type Repository interface {
 	LoadNodeStates(id InstanceID) ([]*NodeRecord, error)
 
 	SaveContext(id InstanceID, vars map[string]any) error
+
+	// 事件审计留存：路线 B，事件纳入仓储统一持久化；只写与按条件查询，不参与恢复。
+	SaveEvent(evt *Event) error
+	QueryEvents(q AuditQuery) ([]*Event, error)
 }

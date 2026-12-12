@@ -12,7 +12,7 @@ func evt(id v1.InstanceID, operator string, ts time.Time) *v1.Event {
 }
 
 func TestQueryFilterByInstance(t *testing.T) {
-	l := New()
+	l := New(nil)
 	l.Record(evt("inst-1", "alice", time.Now()))
 	l.Record(evt("inst-2", "alice", time.Now()))
 
@@ -26,7 +26,7 @@ func TestQueryFilterByInstance(t *testing.T) {
 }
 
 func TestQueryFilterByOperator(t *testing.T) {
-	l := New()
+	l := New(nil)
 	l.Record(evt("inst-1", "alice", time.Now()))
 	l.Record(evt("inst-1", "bob", time.Now()))
 
@@ -41,7 +41,7 @@ func TestQueryFilterByOperator(t *testing.T) {
 
 func TestQueryFilterByTimeRange(t *testing.T) {
 	base := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
-	l := New()
+	l := New(nil)
 	l.Record(evt("inst-1", "alice", base.Add(-time.Hour)))
 	l.Record(evt("inst-1", "alice", base))
 	l.Record(evt("inst-1", "alice", base.Add(time.Hour)))

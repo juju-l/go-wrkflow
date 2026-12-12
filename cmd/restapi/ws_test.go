@@ -19,7 +19,7 @@ import (
 
 func newTestServer(auth Authenticator) (*server, *httptest.Server) {
 	bus := eventbus.New()
-	au := audit.New()
+	au := audit.New(nil)
 	s := &server{bus: bus, audit: au, auth: auth}
 	ts := httptest.NewServer(http.HandlerFunc(s.handle))
 	return s, ts

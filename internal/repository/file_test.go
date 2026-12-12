@@ -2,6 +2,7 @@ package repository
 
 import (
 	"testing"
+	"time"
 
 	"vipex.cc/wkf/app/vipex.cc/wkf/v1"
 )
@@ -55,5 +56,45 @@ func TestFileRepositoryReload(t *testing.T) {
 	// 三键版本不匹配应返回 NotFound。
 	if _, err := reloaded.LoadTemplate("flow-a", "9.9.9", "下单流程"); err != v1.ErrNotFound {
 		t.Fatalf("expect NotFound, got %v", err)
+	}
+}
+
+// TestFileRepositoryEventsReload 模拟重启：事件按实例分文件追加写 JSONL，
+// 重建仓储后历史事件应能从文件读回并按条件过滤。
+func TestFileRepositoryEventsReload(t *testing.T) {
+	dir := t.TempDir()
+	repo, err := NewFile(dir)
+	if err != nil {
+		t.Fatalf("new file repo: %v", err)
+	}
+	base := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
+	events := []*v1.Event{
+		{InstanceID: "inst-1", Operator: "alice", Type: v1.EventInstanceStarted, Timestamp: base},
+		{InstanceID: "inst-1", Operator: "alice", Type: v1.EventNodeSucceeded, Timestamp: base.Add(time.Minute)},
+		{InstanceID: "inst-2", Operator: "bob", Type: v1.EventInstanceFailed, Timestamp: base.Add(2 * time.Minute)},
+	}
+	for _, evt := range events {
+		if err := repo.SaveEvent(evt); err != nil {
+			t.Fatalf("save event: %v", err)
+		}
+	}
+
+	// 模拟重启：同目录重建仓储，事件从 JSONL 回填内存。
+	reloaded, err := NewFile(dir)
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+
+	all, err := reloaded.QueryEvents(v1.AuditQuery{})
+	if err != nil || len(all) != 3 {
+		t.Fatalf("reload events mismatch: %d, err=%v", len(all), err)
+	}
+	byInst, err := reloaded.QueryEvents(v1.AuditQuery{InstanceID: "inst-1"})
+	if err != nil || len(byInst) != 2 {
+		t.Fatalf("instance filter mismatch: %d, err=%v", len(byInst), err)
+	}
+	byOp, err := reloaded.QueryEvents(v1.AuditQuery{Operator: "bob"})
+	if err != nil || len(byOp) != 1 || byOp[0].InstanceID != "inst-2" {
+		t.Fatalf("operator filter mismatch: %+v, err=%v", byOp, err)
 	}
 }
