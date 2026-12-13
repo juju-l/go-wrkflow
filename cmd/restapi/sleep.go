@@ -3,8 +3,8 @@ package main
 import (
 	"time"
 
-	"vipex.cc/wkf/app/vipex.cc/wkf/v1"
-	"vipex.cc/wkf/util/ext"
+	"go-wrkflow/app/vipex.cc/wkf/v1"
+	"go-wrkflow/util/ext"
 )
 
 // RegisterSleep 向注册表注册 sleep 延时动作，供 config 模板的演示链路跑通。

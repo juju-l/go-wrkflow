@@ -6,7 +6,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"vipex.cc/wkf/app/vipex.cc/wkf/v1"
+	"go-wrkflow/app/vipex.cc/wkf/v1"
 )
 
 // Parser 模板解析与校验：YAML 反序列化、结构校验、依赖校验

@@ -4,7 +4,7 @@ import (
 	"sort"
 	"sync"
 
-	"vipex.cc/wkf/app/vipex.cc/wkf/v1"
+	"go-wrkflow/app/vipex.cc/wkf/v1"
 )
 
 // Registry 执行器注册表实现：注册/注销/查找/更名

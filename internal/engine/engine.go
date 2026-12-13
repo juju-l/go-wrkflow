@@ -10,17 +10,17 @@ import (
 	"sync"
 	"time"
 
-	"vipex.cc/wkf/app/vipex.cc/wkf/v1"
-	"vipex.cc/wkf/util/ext"
-	"vipex.cc/wkf/util/id"
+	"go-wrkflow/app/vipex.cc/wkf/v1"
+	"go-wrkflow/util/ext"
+	"go-wrkflow/util/id"
 
-	"vipex.cc/wkf/internal/audit"
-	"vipex.cc/wkf/internal/eventbus"
-	"vipex.cc/wkf/internal/executor"
-	"vipex.cc/wkf/internal/logger"
-	"vipex.cc/wkf/internal/parser"
-	"vipex.cc/wkf/internal/repository"
-	"vipex.cc/wkf/internal/runtime"
+	"go-wrkflow/internal/audit"
+	"go-wrkflow/internal/eventbus"
+	"go-wrkflow/internal/executor"
+	"go-wrkflow/internal/logger"
+	"go-wrkflow/internal/parser"
+	"go-wrkflow/internal/repository"
+	"go-wrkflow/internal/runtime"
 )
 
 // defaultInstanceTimeout 实例级总超时兜底；可通过 WithInstanceTimeout 覆盖。

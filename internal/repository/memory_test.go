@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"vipex.cc/wkf/app/vipex.cc/wkf/v1"
+	"go-wrkflow/app/vipex.cc/wkf/v1"
 )
 
 func newTemplate(id, desc, ver string) *v1.TemplateRecord {

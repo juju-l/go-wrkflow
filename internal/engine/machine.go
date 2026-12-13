@@ -1,7 +1,7 @@
 package engine
 
 import (
-	"vipex.cc/wkf/app/vipex.cc/wkf/v1"
+	"go-wrkflow/app/vipex.cc/wkf/v1"
 )
 
 // nodeTerminal 判断节点是否进入终结态（Succeeded/Failed/Skipped）。

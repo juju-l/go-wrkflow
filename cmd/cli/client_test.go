@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"vipex.cc/wkf/app/vipex.cc/wkf/v1"
+	"go-wrkflow/app/vipex.cc/wkf/v1"
 )
 
 func newMockServer(t *testing.T, h http.HandlerFunc) (*Client, *httptest.Server) {

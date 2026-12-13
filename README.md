@@ -1,21 +1,21 @@
 # go-wrkflow
 
-Go 生产级工作流引擎。分层：`app/vipex.cc/wkf/v1` 只放模型、契约接口、记录结构与横切抽象（不含实现）；`internal` 承载全部实现。
+Go 生产级工作流引擎。分层：`app/go-wrkflow/v1` 只放模型、契约接口、记录结构与横切抽象（不含实现）；`internal` 承载全部实现。
 
 ## Module
 
 ```
-module vipex.cc/wkf
+module go-wrkflow
 go 1.23
 ```
 
-v1 包导入路径：`vipex.cc/wkf/app/vipex.cc/wkf/v1`
+v1 包导入路径：`go-wrkflow/app/vipex.cc/wkf/v1`
 
 ## 目录结构
 
 ```
 go-wrkflow/
-├── app/vipex.cc/wkf/
+├── app/go-wrkflow/
 │   ├── v1/            模型 · 契约 · 记录仓储 · 视图 · 横切接口（单包，文件级拆分）
 │   │   ├── contract.go      行为契约：Engine / Executor / Registry / Subscription / Repository
 │   │   ├── cross.go         横切抽象：EventBus / Event / AuditLogger / Logger / 事件常量 / 错误变量
@@ -222,8 +222,8 @@ import (
 	"fmt"
 	"time"
 
-	"vipex.cc/wkf/app/vipex.cc/wkf/v1"
-	"vipex.cc/wkf/util/ext"
+	"go-wrkflow/app/vipex.cc/wkf/v1"
+	"go-wrkflow/util/ext"
 )
 
 // tst 业务方法：覆盖运行中暂停/恢复，以及取消/超时打断。

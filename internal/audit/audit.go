@@ -3,7 +3,7 @@ package audit
 import (
 	"sync"
 
-	"vipex.cc/wkf/app/vipex.cc/wkf/v1"
+	"go-wrkflow/app/vipex.cc/wkf/v1"
 )
 
 // Logger 审计记录与查询的适配层：路线 B，事件持久化归仓储。

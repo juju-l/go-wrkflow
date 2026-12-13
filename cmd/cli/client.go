@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"time"
 
-	"vipex.cc/wkf/app/vipex.cc/wkf/v1"
+	"go-wrkflow/app/vipex.cc/wkf/v1"
 )
 
 // Client 纯 HTTP 客户端：只经 REST 与 restapi 服务端交互，不持有引擎或总线。

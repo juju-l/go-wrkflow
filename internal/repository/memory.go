@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"vipex.cc/wkf/app/vipex.cc/wkf/v1"
+	"go-wrkflow/app/vipex.cc/wkf/v1"
 )
 
 // MemoryRepository 内存实现，后续可替换 DB/Redis 后端

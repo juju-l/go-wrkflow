@@ -8,8 +8,8 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"vipex.cc/wkf/app/vipex.cc/wkf/v1"
-	"vipex.cc/wkf/internal/engine"
+	"go-wrkflow/app/vipex.cc/wkf/v1"
+	"go-wrkflow/internal/engine"
 )
 
 // upgrader 跨域默认全放行：CheckOrigin 一律允许；生产环境可收紧 Origin 校验。

@@ -5,8 +5,8 @@ import (
 	"sync"
 	"time"
 
-	"vipex.cc/wkf/app/vipex.cc/wkf/v1"
-	"vipex.cc/wkf/util/ext"
+	"go-wrkflow/app/vipex.cc/wkf/v1"
+	"go-wrkflow/util/ext"
 )
 
 // InstanceState 实例运行时临时态（不进入 v1 记录结构）。

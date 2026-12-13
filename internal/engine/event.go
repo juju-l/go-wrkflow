@@ -4,7 +4,7 @@ import (
 	"strconv"
 	"time"
 
-	"vipex.cc/wkf/app/vipex.cc/wkf/v1"
+	"go-wrkflow/app/vipex.cc/wkf/v1"
 )
 
 // publish 构造事件并双发：写入事件总线订阅，同时记录审计。

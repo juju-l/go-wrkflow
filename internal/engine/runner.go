@@ -5,8 +5,8 @@ import (
 	"errors"
 	"time"
 
-	"vipex.cc/wkf/app/vipex.cc/wkf/v1"
-	"vipex.cc/wkf/util/ext"
+	"go-wrkflow/app/vipex.cc/wkf/v1"
+	"go-wrkflow/util/ext"
 )
 
 // runStage 调度 Stage：新建 Stage 节点后进入子树调度。

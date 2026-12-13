@@ -5,7 +5,7 @@ import (
 	"log"
 	"strings"
 
-	"vipex.cc/wkf/app/vipex.cc/wkf/v1"
+	"go-wrkflow/app/vipex.cc/wkf/v1"
 )
 
 // Logger 结构化日志实现，基于标准库 log；后续可替换为 zap 等后端。

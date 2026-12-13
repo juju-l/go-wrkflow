@@ -5,7 +5,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"vipex.cc/wkf/app/vipex.cc/wkf/v1"
+	"go-wrkflow/app/vipex.cc/wkf/v1"
 )
 
 type subscription struct {

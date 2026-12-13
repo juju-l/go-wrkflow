@@ -1,6 +1,6 @@
 # 工作流引擎方案评估报告
 
-> 评估对象：`vipex.cc/wkf` 当前代码（module `vipex.cc/wkf`，go 1.23）
+> 评估对象：`go-wrkflow` 当前代码（module `go-wrkflow`，go 1.23）
 > 评估范围：架构分层、设计文档完备度、异步模型、持久化与恢复、状态机生命周期、横切能力、测试质量、缺口与优化空间。
 > 结论性质：基于源码走读与现有测试结果，非生产压测结论。
 
@@ -21,7 +21,7 @@
 ### 1.1 代码结构
 
 ```
-app/vipex.cc/wkf/v1/   单包文件级拆分（不含实现）
+app/go-wrkflow/v1/   单包文件级拆分（不含实现）
   contract.go      行为契约：Engine/Executor/Registry/Subscription/Repository
   cross.go         横切抽象：EventBus/Event/AuditLogger/Logger/事件常量/错误变量
   model.go         领域模型：FlowTpl/Stage/Step/Task/Ext/Retry/Meta/Act/Output + 标识符 + 状态枚举

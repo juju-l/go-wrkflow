@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"vipex.cc/wkf/app/vipex.cc/wkf/v1"
+	"go-wrkflow/app/vipex.cc/wkf/v1"
 )
 
 // TestFileRepositoryReload 模拟进程重启：同目录重建仓储后，模板与实例记录应能从文件读回，

@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
-	"vipex.cc/wkf/app/vipex.cc/wkf/v1"
-	"vipex.cc/wkf/internal/repository"
-	"vipex.cc/wkf/util/ext"
+	"go-wrkflow/app/vipex.cc/wkf/v1"
+	"go-wrkflow/internal/repository"
+	"go-wrkflow/util/ext"
 )
 
 type fakeExec struct {

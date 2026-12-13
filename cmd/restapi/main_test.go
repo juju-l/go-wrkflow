@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"vipex.cc/wkf/app/vipex.cc/wkf/v1"
-	"vipex.cc/wkf/internal/engine"
+	"go-wrkflow/app/vipex.cc/wkf/v1"
+	"go-wrkflow/internal/engine"
 )
 
 const demoYaml = `

@@ -1,6 +1,6 @@
 package v1
 
-import "vipex.cc/wkf/util/ext"
+import "go-wrkflow/util/ext"
 
 // FuncExecutor 函数式执行器骨架：业务只填 Run，无需重复实现 Name/SetName。
 // Execute 入口先检查上下文：已取消/到期则直接返回 ctx.Err()，不再进入业务。

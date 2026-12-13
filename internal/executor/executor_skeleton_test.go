@@ -5,8 +5,8 @@ import (
 	"errors"
 	"testing"
 
-	"vipex.cc/wkf/app/vipex.cc/wkf/v1"
-	"vipex.cc/wkf/util/ext"
+	"go-wrkflow/app/vipex.cc/wkf/v1"
+	"go-wrkflow/util/ext"
 )
 
 type stubExec struct {

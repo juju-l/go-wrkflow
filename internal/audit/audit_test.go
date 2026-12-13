@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"vipex.cc/wkf/app/vipex.cc/wkf/v1"
+	"go-wrkflow/app/vipex.cc/wkf/v1"
 )
 
 func evt(id v1.InstanceID, operator string, ts time.Time) *v1.Event {

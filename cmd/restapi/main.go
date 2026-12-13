@@ -6,11 +6,11 @@ import (
 	"net/http"
 	"os"
 
-	"vipex.cc/wkf/internal/audit"
-	"vipex.cc/wkf/internal/engine"
-	"vipex.cc/wkf/internal/eventbus"
-	"vipex.cc/wkf/internal/executor"
-	"vipex.cc/wkf/internal/repository"
+	"go-wrkflow/internal/audit"
+	"go-wrkflow/internal/engine"
+	"go-wrkflow/internal/eventbus"
+	"go-wrkflow/internal/executor"
+	"go-wrkflow/internal/repository"
 )
 
 func main() {

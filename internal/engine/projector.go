@@ -1,7 +1,7 @@
 package engine
 
 import (
-	"vipex.cc/wkf/app/vipex.cc/wkf/v1"
+	"go-wrkflow/app/vipex.cc/wkf/v1"
 )
 
 // projectInstance 将实例记录投影为列表只读视图。

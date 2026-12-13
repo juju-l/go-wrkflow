@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"strings"
 
-	"vipex.cc/wkf/app/vipex.cc/wkf/v1"
-	"vipex.cc/wkf/internal/engine"
+	"go-wrkflow/app/vipex.cc/wkf/v1"
+	"go-wrkflow/internal/engine"
 )
 
 // Authenticator 请求鉴权钩子；nil 表示放行。生产环境可注入 token / 凭证校验。

@@ -12,9 +12,9 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"vipex.cc/wkf/app/vipex.cc/wkf/v1"
-	"vipex.cc/wkf/internal/audit"
-	"vipex.cc/wkf/internal/eventbus"
+	"go-wrkflow/app/vipex.cc/wkf/v1"
+	"go-wrkflow/internal/audit"
+	"go-wrkflow/internal/eventbus"
 )
 
 func newTestServer(auth Authenticator) (*server, *httptest.Server) {

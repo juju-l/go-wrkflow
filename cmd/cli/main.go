@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"vipex.cc/wkf/app/vipex.cc/wkf/v1"
+	"go-wrkflow/app/vipex.cc/wkf/v1"
 )
 
 const defaultServer = "http://127.0.0.1:8080"
