@@ -323,3 +323,70 @@ tasks:
 ```
 
 > 注册名 `Action: "tst"` 必须与模板 `action.name: tst` 一致。业务错误返回 `error` 后由引擎按 `retry` 重试，耗尽后置节点 Failed；超时/取消经 `ctx.Done()` 打断并落为 Failed。
+
+## 业务 SQL 存取接口（BizStore / AuthStore）
+
+面向业务数据与认证数据的两个独立 SQL 执行口，存储层只负责“把调用方给的 SQL 跑到给定连接池上”，不做表名白名单、不做字段映射、不做事务编排。
+
+| 接口 | 文件 | 用途 | 典型独立部署 |
+| --- | --- | --- | --- |
+| `v1.BizStore` | `app/vipex.cc/wkf/v1/biz_store.go` | 纯业务数据读写 | 业务库 + 业务账号 |
+| `v1.AuthStore` | `app/vipex.cc/wkf/v1/auth_store.go` | 用户/凭证/会话等认证数据 | 认证库 + 认证账号（独立连接池） |
+
+两个接口方法一致，实现共用 `internal/repository.SQLStore`（同一实现可同时满足两者，但建议各自持独立实例）：
+
+```go
+type SQLResult struct {
+    Columns      []string
+    Rows         []map[string]any
+    RowsAffected int64
+}
+
+Run(ctx context.Context, query string, args ...any) (*SQLResult, error)
+```
+
+- 带结果集的语句（`SELECT/WITH/VALUES/TABLE/SHOW/EXPLAIN/CALL` 及含 `RETURNING` 的 DML）走 `QueryContext`，`RowsAffected` 取返回行数；
+- 其余语句走 `ExecContext`，`RowsAffected` 取驱动受影响行数；
+- 不做行数限制、不做隐式截断：分页由调用方在 SQL 里自带 `LIMIT/OFFSET` 与 `ORDER BY`（约定，接口不代劳）。
+
+装配示例（驱动由服务端自行选择并注册）：
+
+```go
+db, _ := sql.Open("pgx", os.Getenv("BIZ_DSN"))
+db.SetMaxOpenConns(20)
+bizStore := repository.NewSQLStore(db)
+authStore := repository.NewSQLStore(authDB) // 认证库独立连接池
+// 传给业务执行器构造函数，动作内用 ctx 透传超时：
+// res, err := bizStore.Run(ctx, "SELECT id, amount FROM biz_order WHERE id=$1", orderID)
+```
+
+### 使用约定（分页与计数）
+
+接口不限行、不截断、不代劳分页，因此「查哪一段」和「一共多少」都由调用方的 SQL 表达：
+
+```go
+// 列表/分页：自己带 LIMIT OFFSET，顺序稳定靠 ORDER BY
+res, err := bizStore.Run(ctx, "SELECT id, amount FROM biz_order WHERE status=$1 ORDER BY id LIMIT $2 OFFSET $3", "paying", 50, 0)
+
+// 计数：单独跑 count(*)，别靠 len(Rows) 推断总量
+cnt, err := bizStore.Run(ctx, "SELECT count(*) AS n FROM biz_order WHERE status=$1", "paying")
+```
+
+两点提醒：
+
+- 不带 `ORDER BY` 的 `LIMIT/OFFSET` 在 PostgreSQL 下顺序不保证，翻页可能重复或漏行；
+- `RowsAffected` 在查询语句上等于本次返回行数（即本页条数），总条数必须来自 `count(*)`。
+
+### 风险与边界（使用前必读）
+
+| 风险 | 说明 | 缓解 |
+| --- | --- | --- |
+| SQL 注入 | 接口不校验语句；若把外部请求参数拼进 SQL，注入直接落到数据库 | 值一律走 `$1` 占位；禁止 `Sprintf`/字符串拼接；SQL 只允许来自服务端代码，永不接受前端传入的 SQL |
+| 越权访问 | 无表名白名单，动作可读写库内任意可见表（含引擎表） | 业务表放独立 schema `biz`，业务账号只授权该 schema；引擎表留在 `public`，业务账号无权限 |
+| 事务缺失 | 单次调用即单语句原子；`BEGIN…COMMIT` 字符串在连接池下不可靠 | 多语句事务封装为数据库函数，一次 `SELECT biz.xxx($1,$2)` 调用；确需 Go 侧事务再扩展 `Tx(fn)` |
+| DDL 与误操作 | `Run` 可执行 `DROP/TRUNCATE/GRANT` | 只读场景用只读账号；生产建议在调用侧做语句前缀白名单（`SELECT/INSERT/UPDATE/DELETE/WITH`），DDL 走独立迁移流程 |
+| 结果集过大 | 接口不做截断，一次误查大表会把整表读进内存并拖垮服务 | **调用方必须自带 `LIMIT/OFFSET`**（列表页 20~500 行为宜）；`ctx` 透传超时；对慢查询单独打点 |
+| 类型不确定 | PG 的 `numeric` 可能以 `[]byte`/字符串返回，`timestamptz` 为 `time.Time` | 实现已把 `[]byte` 转 `string`；其余按驱动原样透出，业务侧做显式断言/转换 |
+| 重试幂等 | 引擎重跑节点会再次执行 SQL，裸 `INSERT` 产生重复行 | 写语句带唯一键 + `ON CONFLICT DO UPDATE`，或用业务幂等键去重 |
+| 方言绑定 | 原生 SQL 与具体数据库绑定，无法切换到文件/内存后端 | 该接口只面向真实 SQL 库；单测用 stub 驱动或独立测试库，不参与内存后端契约测试 |
+| 审计 | 业务数据写入无引擎事件覆盖 | 需要追溯时在调用侧记录 SQL 模板 + 参数（脱敏）+ 实例/节点 ID |

@@ -727,3 +727,24 @@ if err != nil {
 | 人工回滚到历史状态 | 需要 | 依赖历史快照作为回滚数据源。 |
 
 当前阶段目标是续跑与最新态观测，最新态记录已满足；每动作快照会显著放大写入量与存储，故暂不引入。未来重启快照时，建议**只在控制点落快照**（实例终态、暂停、恢复、终止、失败），而非每个节点/动作变更都写。
+
+## 6. 原生 SQL 执行器（BizStore / AuthStore 参考实现）
+
+业务数据与认证数据的两个 SQL 执行口定义在 v1 包：
+
+| 接口 | 文件 | 用途 |
+| --- | --- | --- |
+| `v1.BizStore` | `app/vipex.cc/wkf/v1/biz_store.go` | 纯业务数据读写 |
+| `v1.AuthStore` | `app/vipex.cc/wkf/v1/auth_store.go` | 用户/凭证/会话等认证数据 |
+
+参考实现在 `internal/repository/sql_store.go`（只依赖 `database/sql`，驱动由调用方注册）：
+
+```go
+db, _ := sql.Open("pgx", dsn)
+bizStore := repository.NewSQLStore(db)
+```
+
+- 只负责执行调用方传入的 SQL，不做表名白名单、字段映射、事务编排；风险与缓解见项目根 `README.md`「业务 SQL 存取接口（BizStore / AuthStore）」。
+- 建议业务数据放独立 schema（如 `biz`）并单独授权，避免动作访问到本文档第 2 节列出的引擎表。
+- 单次调用为单语句原子；多语句事务封装为数据库函数后一次调用。
+- 不做行数限制与隐式截断，分页由调用方在 SQL 中自带 `LIMIT/OFFSET` 与 `ORDER BY`。
