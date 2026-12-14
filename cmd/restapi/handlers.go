@@ -97,26 +97,26 @@ func getInstance(e *engine.Engine) http.HandlerFunc {
 	}
 }
 
-// resumeInstance 恢复指定挂起节点：请求体 {"nodeId":"..."}。
+// resumeInstance 恢复指定作用域：请求体 {"nodeId":"..."}，nodeId 省略表示实例根。
 func resumeInstance(e *engine.Engine) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			NodeID string `json:"nodeId"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
-		if strings.TrimSpace(req.NodeID) == "" {
-			writeJSON(w, nil, errors.New("nodeId is required"))
-			return
-		}
-		err := e.Resume(v1.InstanceID(r.PathValue("id")), v1.NodeID(req.NodeID))
+		err := e.Resume(v1.InstanceID(r.PathValue("id")), v1.NodeID(strings.TrimSpace(req.NodeID)))
 		writeJSON(w, map[string]string{"status": "resumed"}, err)
 	}
 }
 
-// pauseInstance 挂起实例。
+// pauseInstance 暂停指定作用域及其全部后代：请求体 {"nodeId":"..."}，省略表示实例根。
 func pauseInstance(e *engine.Engine) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		err := e.Pause(v1.InstanceID(r.PathValue("id")))
+		var req struct {
+			NodeID string `json:"nodeId"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		err := e.Pause(v1.InstanceID(r.PathValue("id")), v1.NodeID(strings.TrimSpace(req.NodeID)))
 		writeJSON(w, map[string]string{"status": "paused"}, err)
 	}
 }

@@ -27,9 +27,18 @@ func (e *Engine) runStageOn(inst *v1.InstanceRecord, stage *v1.Stage, node *v1.N
 	// 派生 Stage 级子上下文：承载整棵子树超时，父实例取消沿链传播。
 	child := async.WithTimeout(parseDuration(stage.Ext.Timeout))
 	defer child.Cancel()
+	e.registerCtx(inst, node.ID, child)
+	defer e.unregisterCtx(inst, node.ID)
 
 	e.markRunning(node)
 	start := time.Now()
+	// 暂停闸门：作用域被暂停时在此阻塞，恢复后继续。
+	if err := child.WaitPause(); err != nil {
+		e.finishNode(node, v1.NodeFailed, nodeErrMsg(child))
+		e.saveNode(node)
+		e.publish(v1.EventNodeTimeout, inst.ID, node.ID, "", "", nil)
+		return
+	}
 	for i := range stage.Steps {
 		step := &stage.Steps[i]
 		select {
@@ -72,9 +81,18 @@ func (e *Engine) runStepOn(inst *v1.InstanceRecord, step *v1.Step, node *v1.Node
 	// 派生 Step 级子上下文：承载整棵子树超时，父取消沿链传播。
 	child := async.WithTimeout(parseDuration(step.Ext.Timeout))
 	defer child.Cancel()
+	e.registerCtx(inst, node.ID, child)
+	defer e.unregisterCtx(inst, node.ID)
 
 	e.markRunning(node)
 	start := time.Now()
+	// 暂停闸门：作用域被暂停时在此阻塞，恢复后继续。
+	if err := child.WaitPause(); err != nil {
+		e.finishNode(node, v1.NodeFailed, nodeErrMsg(child))
+		e.saveNode(node)
+		e.publish(v1.EventNodeTimeout, inst.ID, node.ID, "", "", nil)
+		return
+	}
 	pre := make(map[v1.NodeID]*v1.NodeRecord)
 	for i := range step.Tasks {
 		task := &step.Tasks[i]
@@ -133,19 +151,29 @@ func (e *Engine) runTask(inst *v1.InstanceRecord, parentID string, task *v1.Task
 	// 派生 Task 级子上下文：承载节点超时，父取消沿链传播。
 	child := async.WithTimeout(parseDuration(task.Ext.Timeout))
 	defer child.Cancel()
+	e.registerCtx(inst, node.ID, child)
+	defer e.unregisterCtx(inst, node.ID)
 
 	// 节点级超时判定；子上下文取消/到期优先于节点事后超时。
 	start := time.Now()
-	status, errMsg := e.runActionChain(node, &task.Ext, child)
-	switch {
-	case child.Err() != nil:
-		status = v1.NodeFailed
-		errMsg = nodeErrMsg(child)
+	var status v1.NodeStatus
+	var errMsg string
+	// 暂停闸门：作用域被暂停时在此阻塞，恢复后继续执行动作链。
+	if perr := child.WaitPause(); perr != nil {
+		status, errMsg = v1.NodeFailed, nodeErrMsg(child)
 		e.publish(v1.EventNodeTimeout, inst.ID, node.ID, "", "", nil)
-	case nodeTimedOut(start, &task.Ext):
-		status = v1.NodeFailed
-		errMsg = "node timeout"
-		e.publish(v1.EventNodeTimeout, inst.ID, node.ID, "", "", nil)
+	} else {
+		status, errMsg = e.runActionChain(node, &task.Ext, child)
+		switch {
+		case child.Err() != nil:
+			status = v1.NodeFailed
+			errMsg = nodeErrMsg(child)
+			e.publish(v1.EventNodeTimeout, inst.ID, node.ID, "", "", nil)
+		case nodeTimedOut(start, &task.Ext):
+			status = v1.NodeFailed
+			errMsg = "node timeout"
+			e.publish(v1.EventNodeTimeout, inst.ID, node.ID, "", "", nil)
+		}
 	}
 
 	e.finishNode(node, status, errMsg)

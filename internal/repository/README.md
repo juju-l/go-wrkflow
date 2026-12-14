@@ -1,6 +1,6 @@
 # repository 仓储实现
 
-仓储契约定义在 `app/go-wrkflow/v1/contract.go` 的 `Repository` 接口；当前内置内存实现 `memory.go` 与本地 JSON 文件实现 `file.go`。模板、实例/节点/动作，以及**事件审计留存**（`SaveEvent / QueryEvents`）都纳入同一仓储。本文件给出 **PostgreSQL + GORM** 后端的落地参考：建表 SQL、GORM 模型与 `Repository` 实现骨架。引擎编排只依赖 `Repository` 接口，替换后端不改 engine。
+仓储契约定义在 `app/vipex.cc/wkf/v1/contract.go` 的 `Repository` 接口；当前内置内存实现 `memory.go` 与本地 JSON 文件实现 `file.go`。模板、实例/节点/动作，以及**事件审计留存**（`SaveEvent / QueryEvents`）都纳入同一仓储。本文件给出 **PostgreSQL + GORM** 后端的落地参考：建表 SQL、GORM 模型与 `Repository` 实现骨架。引擎编排只依赖 `Repository` 接口，替换后端不改 engine。
 
 > 下文代码为接入参考，尚未落库到 `internal/repository`；确认方案后按此实现。
 

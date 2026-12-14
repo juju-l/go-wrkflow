@@ -102,6 +102,7 @@ flowchart TD
 | 记录不存在 | 走正常 `run` 路径新建节点 |
 | `Succeeded` | 跳过，保留既有后代记录 |
 | `Suspended` | 跳过，保持等待人工 `Resume` 唤醒 |
+| 任意状态且 `isPause=true` | 跳过并保持 `Suspended`，不自动续跑，等人工 `Resume`（此时重建运行态从断点续跑） |
 | `Running / Pending / Failed` | 中断节点，进入重跑流程 |
 
 ### 7.2 重跑前重置
@@ -129,6 +130,7 @@ flowchart TD
 | 前序已完成 | Running | Succeeded | 跳过该节点及后代，不重跑 |
 | 挂起等待唤醒 | Suspended | Suspended | 保持等待，不自动续跑；人工 `Resume` 唤醒 |
 | 已终结 | Completed/Failed/Terminated | 任意 | 不参与恢复调度 |
+| 运行中暂停未恢复 | Suspended | 任意（`isPause=true`） | 保持 `Suspended` 跳过；`Resume` 无运行态则 `restartInstance` 重建续跑 |
 | 模板缺失/版本不匹配 | Running/Suspended | 任意 | 记 Warn 跳过，实例保持非终态，待模板可用后下次启动恢复 |
 | 重复启动恢复 | Running | 任意 | 扫描即重建运行态；节点按既有记录定位，已成功部分不重复执行 |
 
@@ -148,7 +150,7 @@ flowchart TD
 | 规模受限 | 单实例单文件，目录实例/模板数量增大后查询、备份成本上升 | 适合原型与小流量，生产应换 DB/Redis |
 | 审计历史已落 JSONL | 审计事件按实例分文件追加写 `events/<实例ID>.jsonl`，启动回填内存，重启后 WS 历史可补发 | 总线实时推送仍在内存，慢订阅丢弃的事件不可追回 |
 | 三键版本耦合 | 恢复严格按 ID+Version+Description 匹配；模板被覆盖/删除会导致对应中断实例无法恢复 | 模板治理需保留历史版本 |
-| 挂起唤醒链路不完整 | 重启后 `Recover` 对 `Suspended` 保持等待；`Resume` 依赖内存运行态，重启后不可用 | 挂起实例重启后的唤醒路径待补全 |
+| 重启后唤醒需重建运行态 | 重启后 `Recover` 对 `Suspended` / `isPause` 实例保持等待，跳过不续跑；`Resume` 时若无内存运行态则重建并从断点续跑 | 唤醒延迟取决于人工 `Resume`，非缺陷 |
 
 ## 10. 相关代码
 

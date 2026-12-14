@@ -1,6 +1,6 @@
 # go-wrkflow
 
-Go 生产级工作流引擎。分层：`app/go-wrkflow/v1` 只放模型、契约接口、记录结构与横切抽象（不含实现）；`internal` 承载全部实现。
+Go 生产级工作流引擎。分层：`app/vipex.cc/wkf/v1` 只放模型、契约接口、记录结构与横切抽象（不含实现）；`internal` 承载全部实现。
 
 ## Module
 
@@ -15,7 +15,7 @@ v1 包导入路径：`go-wrkflow/app/vipex.cc/wkf/v1`
 
 ```
 go-wrkflow/
-├── app/go-wrkflow/
+├── app/vipex.cc/wkf/
 │   ├── v1/            模型 · 契约 · 记录仓储 · 视图 · 横切接口（单包，文件级拆分）
 │   │   ├── contract.go      行为契约：Engine / Executor / Registry / Subscription / Repository
 │   │   ├── cross.go         横切抽象：EventBus / Event / AuditLogger / Logger / 事件常量 / 错误变量
@@ -87,7 +87,7 @@ _ = e.WaitInstance(instID, 30*time.Second) // 阻塞等待，超时返回 error
 
 ### 进度事件（中途可观察）
 
-> 实例启动时**不发** `InstanceStarted`；实例事件仅在挂起 `InstanceSuspended`、恢复 `InstanceResumed`、终止 `InstanceTerminated` 及终结汇总 `InstanceCompleted / InstanceFailed` 时发布。
+> 实例启动时**不发** `InstanceStarted`；实例事件仅在挂起 `InstanceSuspended`、恢复 `InstanceResumed`、终止 `InstanceTerminated` 及终结汇总 `InstanceCompleted / InstanceFailed` 时发布。运行期暂停另发节点级 `NodePaused` / `NodeReleased`，与模板休眠的 `NodeSuspended` / `NodeResumed` 区分。
 
 长流程执行期间，引擎实时向事件总线推送进行中事件，WS 订阅方与 CLI 滚动输出据此观察当前走到哪一步：
 
@@ -97,7 +97,9 @@ _ = e.WaitInstance(instID, 30*time.Second) // 阻塞等待，超时返回 error
 | 单个动作开始 | `EventActStarted` | 实例、节点、动作类别 Before/Main/After |
 | 动作成功 | `EventActSucceeded` | 实例、节点、动作类别 |
 | 动作失败 / 未注册执行器 | `EventActFailed` | 实例、节点、动作类别、错误 |
-| 节点终态 | `EventNodeSucceeded / Failed / Skipped / Suspended / Timeout` | 实例、节点、错误 |
+| 节点终态 | `EventNodeSucceeded / Failed / Skipped / Timeout` | 实例、节点、错误 |
+| 模板休眠 / 唤醒 | `EventNodeSuspended / NodeResumed` | 实例、节点 |
+| 运行期暂停 / 放行 | `EventNodePaused / NodeReleased`（实例根暂停另发 `InstanceSuspended`） | 实例、节点 |
 
 节点进入 Running 时同步回写仓储，REST 轮询详情也能读到 `Running` 节点；事件同时入审计，断线重连可补发。
 
@@ -150,7 +152,7 @@ go run ./cmd/restapi -addr :8080 -config ./config
   - `POST /api/v1/instances`，body `{"templateId":"<模板ID>","vars":{...}}`，异步返回 `201 {"instanceId":"..."}`（实例 ID 为 UUID）。
   - `GET /api/v1/templates`、`GET /api/v1/templates/{id}`
   - `GET /api/v1/instances?page=1&size=10`、`GET /api/v1/instances/{id}`
-  - 控制面：`POST /api/v1/instances/{id}/resume`（body `{"nodeId":"..."}`）、`/pause`、`/terminate`（body `{"reason":"..."}`）。
+  - 控制面：`POST /api/v1/instances/{id}/resume`、`/pause`（body `{"nodeId":"..."}`，省略即实例根，传 Stage/Step/Task 则作用于该节点及全部后代）、`/terminate`（body `{"reason":"..."}`）。
 - WS 推送面：`GET /ws/events?instance=<ID>&node=<ID>&type=<Type[,Type]>&since=<RFC3339>`。
 
 ### CLI 客户端（REST 轮询）
@@ -201,15 +203,23 @@ go run ./cmd/wss -addr :8081
 | 场景 | 谁触发 | 动作本体是否执行 | 方法内是否处理挂起 | 恢复方式 |
 | --- | --- | --- | --- | --- |
 | 模板 `isSuspend` 默认休眠 | 模板标记，调度时引擎拦截 | 第一次不执行，等 `Resume` | **不需要**，休眠/恢复由调度层负责 | `Resume` 重跑动作链 |
-| 运行中 Pause | API 对在跑实例调用 Pause | 已经在跑，需要被暂停住 | 需要：循环查 `State()` + `WaitPause()` 阻塞 | `Resume` 唤醒 `WaitPause` 继续 |
+| 运行中 Pause | API 对在跑作用域调用 Pause | 已经在跑，节点起点由引擎闸住 | **不需要**：Stage/Step/Task 起点引擎已插入 `WaitPause` 闸门；但动作内部是长循环时，建议在分段处自查以做到“秒级”停下 | `Resume` 唤醒闸门 / `WaitPause` 继续 |
+
+暂停作用域语义（`Pause(instanceID, nodeID)` / `Resume(instanceID, nodeID)`）：
+
+- `nodeID` 省略（空）表示实例根，等于暂停/恢复整个实例；传入 `stage` / `step` / `task` 的 ID 则只作用于**该节点及其全部后代**，祖先与兄弟不受影响。
+- 暂停落盘只写作用域根的 `isPause`；视图里其余节点的 `isPause` 由 `ParentID` 链上溯派生（避免文件仓储 N 次落盘）。
+- 被闸住的节点 `Status` 仍是 `Running`，暂停态单独由 `isPause` 表达；实例根暂停时实例状态置 `Suspended`。
+- 暂停期间进程重启：`Recover` 遇到 `isPause` 的实例保持 `Suspended` 不自动续跑，等 `Resume` 时才重建运行态并从断点续跑。
+- 暂停计时：暂停期间不推进动作已等待时长，也不消耗 `timeout` 之外的业务进度（`cmd/restapi/sleep.go` 的 `sleepPausable` 是分段实现范例）。
 
 判断口径：
 
 - 只走模板 `isSuspend` 默认休眠：普通 code，不写挂起检查。
-- 要支持运行中暂停 / 恢复：加 `State()` / `WaitPause()` 那套。
+- 要支持运行中暂停 / 恢复：节点起点已由引擎闸住；动作内部循环建议按分段查 `ctx.Err()` + `ctx.WaitPause()`，让暂停与取消都能及时生效。
 - 两者都要：直接加上即可，对 `isSuspend` 路径无副作用（动作一开始没跑，这段代码不会执行到）。
 - 无论哪种场景，方法都保留 `ctx`、IO 透传 `ctx`，以响应超时与取消。
-- `Resume` 是**重跑整个动作链**，不是断点续跑；动作内进度若没落库，恢复后从头开始。
+- 模板休眠的 `Resume` 是**重跑整个动作链**，不是断点续跑；动作内进度若没落库，恢复后从头开始。
 
 ### 示例：支持运行中暂停的 `tst` 动作
 

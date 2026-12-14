@@ -176,3 +176,76 @@ func TestAsync_PanicRecover(t *testing.T) {
 		t.Fatal("Async did not return")
 	}
 }
+
+// 父暂停时子上下文的有效状态为 Paused，子自身标志不被父改写。
+func TestPause_ParentPropagatesToChild(t *testing.T) {
+	root := New(nil)
+	child := root.WithTimeout(time.Minute)
+
+	root.Pause()
+	if child.State() != Paused {
+		t.Fatalf("child state = %v, want Paused", child.State())
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- child.WaitPause() }()
+	select {
+	case err := <-done:
+		t.Fatalf("child WaitPause returned before parent Resume: %v", err)
+	case <-time.After(30 * time.Millisecond):
+	}
+
+	root.Resume()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("child WaitPause err = %v, want nil", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("child WaitPause did not return after parent Resume")
+	}
+}
+
+// 子暂停不影响父与兄弟，父恢复也不会替子解除暂停。
+func TestPause_ChildDoesNotAffectParentOrSibling(t *testing.T) {
+	root := New(nil)
+	a := root.WithTimeout(time.Minute)
+	b := root.WithTimeout(time.Minute)
+
+	a.Pause()
+	if root.State() != Running {
+		t.Fatalf("root state = %v, want Running", root.State())
+	}
+	if b.State() != Running {
+		t.Fatalf("sibling state = %v, want Running", b.State())
+	}
+
+	root.Pause()
+	root.Resume()
+	if a.State() != Paused {
+		t.Fatalf("child self-pause must survive parent resume, got %v", a.State())
+	}
+}
+
+// 取消优先于暂停：被取消的上下文即使处于暂停态也应立即唤醒。
+func TestPause_CancelOverridesPause(t *testing.T) {
+	root := New(nil)
+	child := root.WithTimeout(time.Minute)
+	child.Pause()
+
+	if child.State() != Cancelled && child.State() != Paused {
+		t.Fatalf("state = %v, want Paused", child.State())
+	}
+	done := make(chan error, 1)
+	go func() { done <- child.WaitPause() }()
+
+	child.Cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("WaitPause did not return after Cancel")
+	}
+}

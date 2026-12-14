@@ -13,22 +13,46 @@ func RegisterSleep(reg v1.Registry) {
 	reg.Register(&v1.FuncExecutor{Action: "sleep", Run: sleepRun})
 }
 
-// sleepRun 按参数等待指定时长，等待可被上下文取消/超时打断。
+// sleepSlice 分段粒度：拆分等待以便及时响应暂停/取消，避免长时间睡死。
+const sleepSlice = 200 * time.Millisecond
+
+// sleepRun 按参数等待指定时长，等待可被上下文取消/超时打断，并在暂停态挂起。
 // 支持参数：duration/delay（如 2s / 1500ms）、seconds（数值秒）。
 func sleepRun(ctx *ext.AsynCtx, act v1.Act, log v1.Logger) (v1.Output, error) {
 	d := sleepDuration(act.Params)
 	if d > 0 {
 		if ctx == nil {
 			time.Sleep(d)
-		} else {
-			select {
-			case <-time.After(d):
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			}
+		} else if err := sleepPausable(ctx, d); err != nil {
+			return nil, err
 		}
 	}
 	return v1.Output{"slept_ms": d.Milliseconds()}, nil
+}
+
+// sleepPausable 分段等待总时长 d：每段开始前检查取消并等待恢复；
+// 暂停期间不计入已等待时长，恢复后继续剩余部分。
+func sleepPausable(ctx *ext.AsynCtx, d time.Duration) error {
+	remain := d
+	for remain > 0 {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := ctx.WaitPause(); err != nil {
+			return err
+		}
+		slice := remain
+		if slice > sleepSlice {
+			slice = sleepSlice
+		}
+		select {
+		case <-time.After(slice):
+			remain -= slice
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
 }
 
 // sleepDuration 解析休眠时长：优先 duration/delay 字符串，其次 seconds 数值；无法解析返回 0。

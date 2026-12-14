@@ -96,14 +96,17 @@ runtime.Store
 
 | 操作 | 行为 | 是否中止在跑动作 goroutine |
 | --- | --- | --- |
-| `Pause(id)` | 实例置 `Suspended`，落库并发 `InstanceSuspended` | 否；后台 goroutine 不被强制打断 |
-| `Resume(id, nodeID)` | 仅认 `Suspended` 节点；从内存运行态取模板引用重跑动作链/子树；重复唤醒返回 `ErrAlreadyResumed` | 否；重启后运行态丢失，此路径不可用，只能走 `Recover` |
-| `Terminate(id, reason)` | 实例置 `Terminated`，落库并发 `InstanceTerminated` | 否；在跑动作继续直到返回 |
+| `Pause(id, nodeID)` | 作用域根（`nodeID` 为空即实例根）落 `isPause=true`，并把该节点 ctx 置 `Paused`；实例根暂停时实例置 `Suspended` 并发 `InstanceSuspended`，节点级暂停发 `NodePaused`；两者都发审计 `OpPause` | 否；在跑动作不被强杀，但节点的 `WaitPause` 闸门会阻塞其后继 |
+| `Resume(id, nodeID)` | 先清根与全部后代的 `isPause` 并逐个 `ctx.Resume()` 放行；实例根无运行态（如重启后）则重建运行态从断点续跑。再走模板休眠唤醒：仅认 `Suspended` 节点，先置 `IsResume=true` 再执行，失败回滚为 `false`；重复唤醒返回 `ErrAlreadyResumed` | 否；`WaitPause` 被唤醒后动作自行继续 |
+| `Terminate(id, reason)` | 实例置 `Terminated`、清 `isPause`，落库并发 `InstanceTerminated`，随后 `Async.Cancel()` 中断编排 | 否；在跑动作继续直到返回 |
 | `Cancel(id, reason)` | 置实例 `Failed`、`Reason=reason` 并落库发 `InstanceFailed`，再调运行态 `Async.Cancel()` 中断编排；终态幂等。终态统一 **Failed + Reason**，不引入独立 Cancelled 状态 | 否；在跑动作 goroutine 不被强杀，只等其返回 |
-| `Recover()` | 重启后扫描非终态实例，重建运行态并后台续跑 | — |
+| `Recover()` | 重启后扫描非终态实例，重建运行态并后台续跑；`isPause` 实例保持 `Suspended` 跳过，等人工 `Resume` | — |
 
-- **挂起粒度**：当前节点及全部子节点中断；恢复同粒度。挂起仅存在于 Stage / Step / Task，Act 不涉及。
-- **唤醒防重**：`IsResume` 标记是否唤醒过；首次唤醒先置 `IsResume=true` 再执行；`IsResume=true` 后重复唤醒拒绝（此时任务可能仍在执行，并非已完成）。
+- **暂停作用域**：`Pause`/`Resume` 以“目标节点 + 全部后代”为单位；祖先与兄弟不受影响。控制态由 `isPause` 持久化，视图沿 `ParentID` 链派生有效值。
+- **控制态模型**：每个层级各自持有 `state`，`State()`/`WaitPause()` 沿父链上溯计算（`Cancelled > Paused > Running`），同一棵树共享一个 `cond` 做唤醒；父暂停即子暂停，子暂停不污染父。
+- **闸门位置**：`runner` 在 Stage/Step/Task 三处 `markRunning` 之后插入 `child.WaitPause()`，因此暂停在节点边界即时生效；动作内部的长循环需自行分段检查才能“秒级”停下（参考 `cmd/restapi/sleep.go` 的 `sleepPausable`）。
+- **挂起粒度**：模板休眠（`isSuspend`）仅存在于 Stage / Step / Task，Act 不涉及；运行中暂停可作用于任意上述层级。
+- **唤醒防重**：`IsResume` 标记是否唤醒过；首次唤醒先置 `IsResume=true` 再执行，执行失败回滚为 `false` 以保证可重试；`IsResume=true` 时重复唤醒拒绝（此时任务可能仍在执行，并非已完成）。
 
 ## 8. 实例生命周期状态机
 
@@ -129,11 +132,12 @@ stateDiagram-v2
 4. **终态取值已定为 Failed + 原因**：主动取消由 `Cancel` 写入传入 reason；实例 72h 超时到期由 `finalizeInstance` 回填 `instance deadline exceeded`；上下文错误回填 `Async.Err()`。不新增独立 Cancelled 状态。
 5. **子上下文超时粒度**：Stage/Step/Task 已派生子 `AsynCtx` 承载各自超时；`nodeTimedOut` 事后判定保留为兜底。节点超时触发后底层动作 goroutine 仍不可强杀，需等其返回。
 6. **总线实时推送在内存，审计历史已落库**：事件总线为进程内扇出，慢订阅 channel 满即丢弃；审计事件纳入仓储落 JSONL（`data/events/<实例ID>.jsonl`，按实例分文件），启动回填内存，重启后 WS 历史补发可查到。总线本身不做持久化，未被订阅到的实时推送不可追回。
-7. **运行态重启丢失**：同进程 `Resume` 依赖内存运行态；重启后挂起实例只能走 `Recover`，而 `Recover` 对 `Suspended` 保持等待，重启后的唤醒链路尚不完整。
+7. **运行态重启丢失**：同进程 `Resume` 依赖内存运行态；重启后 `Recover` 会重建运行态并续跑非暂停实例，`isPause` 实例保持 `Suspended` 等人工 `Resume`，届时由 `restartInstance` 重建并从断点续跑。
 
 ## 10. 相关代码
 
-- `internal/engine/engine.go`：`Run / WaitInstance / Recover / Resume / Pause / Terminate / Cancel` 与实例/事件序号。
+- `internal/engine/engine.go`：`Run / WaitInstance / Recover / Terminate / Cancel` 与实例/事件序号。
+- `internal/engine/pause.go`：`Pause / Resume` 子树作用域控制、`isPause` 落盘与级联放行、重启后续跑重建。
 - `internal/engine/runner.go`：Stage/Step/Task 层级调度与节点超时判定。
 - `internal/engine/action.go`：动作链执行、重试与子上下文超时/取消包装。
 - `internal/runtime/state.go`：运行态登记表与等待通道。

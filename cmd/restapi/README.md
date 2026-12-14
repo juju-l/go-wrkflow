@@ -26,9 +26,14 @@ go run ./cmd/restapi -addr :8080 -config ./config
 
 | 方法 | 路径 | body |
 | --- | --- | --- |
-| `POST` | `/api/v1/instances/{id}/resume` | `{"nodeId":"..."}` |
-| `POST` | `/api/v1/instances/{id}/pause` | 无 |
+| `POST` | `/api/v1/instances/{id}/resume` | `{"nodeId":"..."}`，可省略/传空表示实例根 |
+| `POST` | `/api/v1/instances/{id}/pause` | `{"nodeId":"..."}`，可省略/传空表示实例根 |
 | `POST` | `/api/v1/instances/{id}/terminate` | `{"reason":"..."}` |
+
+- `nodeId` 指向 Stage / Step / Task 时，作用域为该节点**及其全部后代**；省略即整个实例。
+- 暂停落盘只写作用域根的 `isPause`，视图按 `ParentID` 链派生；节点级暂停不改实例状态（实例仍 `Running`），实例根暂停才置 `Suspended`。
+- 暂停/恢复分别发布 `InstanceSuspended`（或 `NodePaused`）/ `NodeReleased`，并写审计 `OpPause` / `OpResume`。
+- 节点不存在返回 404；对非运行中节点暂停返回 500 + `node not running`；已终态实例返回 `ErrTerminated`。
 
 ## WS 推送面
 
@@ -39,7 +44,7 @@ go run ./cmd/restapi -addr :8080 -config ./config
 
 ## 内置执行器
 
-- `sleep`：延时动作，供 `config/app_configs.yml` 长运行演示链路跑通并观测进度。参数 `duration`/`delay`（如 `60s`、`1500ms`）或 `seconds`（数值秒）；等待可被上下文取消/超时打断，返回 `slept_ms`。
+- `sleep`：延时动作，供 `config/app_configs.yml` 长运行演示链路跑通并观测进度。参数 `duration`/`delay`（如 `60s`、`1500ms`）或 `seconds`（数值秒）；等待按 200ms 分段，可被取消/超时打断，并在暂停期间挂起（暂停时长不计入已等待量），返回 `slept_ms`。
 - 除此之外注册表为空：业务动作由接入方实现自有 `v1.Executor` 并经 `WithRegistry` 注入；未注册动作运行时如实记为 Failed。
 
 ## 其他

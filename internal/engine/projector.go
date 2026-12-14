@@ -12,6 +12,7 @@ func projectInstance(inst *v1.InstanceRecord) v1.InstanceView {
 	return v1.InstanceView{
 		ID:              inst.ID,
 		Status:          inst.Status,
+		IsPause:         inst.IsPause,
 		TemplateID:      inst.TemplateID,
 		TemplateVersion: inst.TemplateVersion,
 		Description:     inst.Description,
@@ -28,8 +29,14 @@ func projectDetail(inst *v1.InstanceRecord) *v1.InstanceDetailView {
 		return nil
 	}
 	nodes := make([]v1.NodeView, 0, len(inst.Nodes))
+	byID := make(map[v1.NodeID]*v1.NodeRecord, len(inst.Nodes))
 	for _, n := range inst.Nodes {
-		nodes = append(nodes, projectNode(n))
+		byID[n.ID] = n
+	}
+	// 实例根暂停等价于整棵树被闸住，所有节点视图都派生为暂停态。
+	allPaused := inst.IsPause
+	for _, n := range inst.Nodes {
+		nodes = append(nodes, projectNode(n, allPaused || pausedInChain(byID, n)))
 	}
 	return &v1.InstanceDetailView{
 		InstanceView: projectInstance(inst),
@@ -38,7 +45,21 @@ func projectDetail(inst *v1.InstanceRecord) *v1.InstanceDetailView {
 	}
 }
 
-func projectNode(n *v1.NodeRecord) v1.NodeView {
+// pausedInChain 判断节点自身或任一祖先是否为暂停作用域根，得到有效暂停态。
+func pausedInChain(byID map[v1.NodeID]*v1.NodeRecord, n *v1.NodeRecord) bool {
+	for cur := n; cur != nil; {
+		if cur.IsPause {
+			return true
+		}
+		if cur.ParentID == "" {
+			return false
+		}
+		cur = byID[cur.ParentID]
+	}
+	return false
+}
+
+func projectNode(n *v1.NodeRecord, paused bool) v1.NodeView {
 	if n == nil {
 		return v1.NodeView{}
 	}
@@ -52,6 +73,7 @@ func projectNode(n *v1.NodeRecord) v1.NodeView {
 		Level:    n.Level,
 		Status:   n.Status,
 		IsResume: n.IsResume,
+		IsPause:  paused,
 		Output:   n.Output,
 		Err:      n.Err,
 		CostMS:   n.CostMS,

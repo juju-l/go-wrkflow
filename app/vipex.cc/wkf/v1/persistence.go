@@ -9,22 +9,26 @@ type InstanceRecord struct {
 	TemplateVersion string         `json:"templateVersion"`
 	Description     string         `json:"description"`
 	Status          InstanceStatus `json:"status"`
-	Vars            map[string]any `json:"vars"`
-	Nodes           []*NodeRecord  `json:"nodes"`
-	Reason          string         `json:"reason"`
-	CreTime         time.Time      `json:"creTime"`
-	UpTime          time.Time      `json:"upTime"`
-	DlvTime         time.Time      `json:"dlvTime"`
+	// IsPause 标记实例根为暂停作用域根；节点级暂停只写在 NodeRecord 上。
+	IsPause bool           `json:"isPause"`
+	Vars    map[string]any `json:"vars"`
+	Nodes   []*NodeRecord  `json:"nodes"`
+	Reason  string         `json:"reason"`
+	CreTime time.Time      `json:"creTime"`
+	UpTime  time.Time      `json:"upTime"`
+	DlvTime time.Time      `json:"dlvTime"`
 }
 
 type NodeRecord struct {
-	InstanceID InstanceID     `json:"instanceId"`
-	ID         NodeID         `json:"id"`
-	ParentID   NodeID         `json:"parentId"`
-	Level      NodeLevel      `json:"level"`
-	TemplateID string         `json:"templateId"`
-	Status     NodeStatus     `json:"status"`
-	IsResume   bool           `json:"isResume"`
+	InstanceID InstanceID `json:"instanceId"`
+	ID         NodeID     `json:"id"`
+	ParentID   NodeID     `json:"parentId"`
+	Level      NodeLevel  `json:"level"`
+	TemplateID string     `json:"templateId"`
+	Status     NodeStatus `json:"status"`
+	IsResume   bool       `json:"isResume"`
+	// IsPause 标记该节点为暂停作用域根（只写根，后代由视图投影沿 ParentID 派生）。
+	IsPause    bool           `json:"isPause"`
 	Input      map[string]any `json:"input"`
 	Output     Output         `json:"output"`
 	Acts       []*ActRecord   `json:"acts"`

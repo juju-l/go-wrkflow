@@ -32,6 +32,9 @@ const (
 	EventNodeSuspended      EventType = "NodeSuspended"
 	EventNodeResumed        EventType = "NodeResumed"
 	EventNodeTimeout        EventType = "NodeTimeout"
+	// 控制态暂停/放行：与上面的模板休眠（Suspended/Resumed）是两套语义，不复用。
+	EventNodePaused   EventType = "NodePaused"
+	EventNodeReleased EventType = "NodeReleased"
 
 	// 动作事件
 	EventActStarted   EventType = "ActStarted"
@@ -42,17 +45,18 @@ const (
 
 	// 操作审计事件
 	EventOpResume EventType = "OpResume"
+	EventOpPause  EventType = "OpPause"
 )
 
 type Event struct {
-	ID         string    `json:"id"`
-	Type       EventType `json:"type"`
-	InstanceID InstanceID `json:"instanceId"`
-	NodeID     NodeID    `json:"nodeId"`
-	ActKind    ActKind   `json:"actKind"`
-	Timestamp  time.Time `json:"timestamp"`
-	Operator   string    `json:"operator"`
-	Host       string    `json:"host"`
+	ID         string         `json:"id"`
+	Type       EventType      `json:"type"`
+	InstanceID InstanceID     `json:"instanceId"`
+	NodeID     NodeID         `json:"nodeId"`
+	ActKind    ActKind        `json:"actKind"`
+	Timestamp  time.Time      `json:"timestamp"`
+	Operator   string         `json:"operator"`
+	Host       string         `json:"host"`
 	Payload    map[string]any `json:"payload"`
 }
 
@@ -92,5 +96,6 @@ var (
 	ErrExecutorRunNil   = errors.New("executor run function is nil")
 	ErrAlreadyResumed   = errors.New("already resumed, cannot repeat execute")
 	ErrSuspended        = errors.New("node suspended, waiting for resume")
+	ErrNodeNotRunning   = errors.New("node is not running, cannot pause")
 	ErrTerminated       = errors.New("instance already terminated")
 )

@@ -119,8 +119,13 @@ func (c *Client) Resume(id, nodeID string) error {
 	return c.do(http.MethodPost, "/api/v1/instances/"+id+"/resume", map[string]any{"nodeId": nodeID}, nil)
 }
 
-func (c *Client) Pause(id string) error {
-	return c.do(http.MethodPost, "/api/v1/instances/"+id+"/pause", nil, nil)
+// Pause 暂停实例根（nodeID 为空）或指定节点作用域及其全部后代。
+func (c *Client) Pause(id, nodeID string) error {
+	body := map[string]any{}
+	if nodeID != "" {
+		body["nodeId"] = nodeID
+	}
+	return c.do(http.MethodPost, "/api/v1/instances/"+id+"/pause", body, nil)
 }
 
 func (c *Client) Terminate(id, reason string) error {

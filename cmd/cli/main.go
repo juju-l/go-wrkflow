@@ -162,33 +162,36 @@ func runCreate(server string, args []string) error {
 	return nil
 }
 
-// resume <id> --node <nodeId>
+// resume <id> [--node <nodeId>]
+// nodeId 省略表示恢复实例根；带 nodeId 则恢复该节点作用域。
 func runResume(server string, args []string) error {
 	fs := flag.NewFlagSet("resume", flag.ExitOnError)
 	srv := registerServer(fs, server)
-	nodeID := fs.String("node", "", "node ID to resume (required)")
+	nodeID := fs.String("node", "", "node ID scope to resume (empty = instance root)")
 	_ = fs.Parse(args)
-	if len(fs.Args()) < 1 || strings.TrimSpace(*nodeID) == "" {
-		return fmt.Errorf("usage: resume <id> --node <nodeId>")
+	if len(fs.Args()) < 1 {
+		return fmt.Errorf("usage: resume <id> [--node <nodeId>]")
 	}
 	c := NewClient(*srv)
-	if err := c.Resume(fs.Arg(0), *nodeID); err != nil {
+	if err := c.Resume(fs.Arg(0), strings.TrimSpace(*nodeID)); err != nil {
 		return err
 	}
 	fmt.Println("status=resumed")
 	return nil
 }
 
-// pause <id>
+// pause <id> [--node <nodeId>]
+// nodeId 省略表示暂停实例根；带 nodeId 则暂停该节点及其全部后代。
 func runPause(server string, args []string) error {
 	fs := flag.NewFlagSet("pause", flag.ExitOnError)
 	srv := registerServer(fs, server)
+	nodeID := fs.String("node", "", "node ID scope to pause (empty = instance root)")
 	_ = fs.Parse(args)
 	if len(fs.Args()) < 1 {
-		return fmt.Errorf("usage: pause <id>")
+		return fmt.Errorf("usage: pause <id> [--node <nodeId>]")
 	}
 	c := NewClient(*srv)
-	if err := c.Pause(fs.Arg(0)); err != nil {
+	if err := c.Pause(fs.Arg(0), strings.TrimSpace(*nodeID)); err != nil {
 		return err
 	}
 	fmt.Println("status=paused")
@@ -278,8 +281,8 @@ Usage:
   cli instances ls [--page N --size N]
   cli instances get <id>
   cli run --template <id> [--vars k=v,...] [--timeout D] [--no-wait]
-  cli resume <id> --node <nodeId>
-  cli pause <id>
+  cli resume <id> [--node <nodeId>]
+  cli pause <id> [--node <nodeId>]
   cli terminate <id> [--reason ...]
 
 Global:

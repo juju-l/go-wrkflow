@@ -52,3 +52,38 @@ func TestSleepRun_Cancelled(t *testing.T) {
 		t.Fatalf("should be interrupted quickly, elapsed %v", elapsed)
 	}
 }
+
+// 分段等待下暂停即时生效：暂停期间不推进剩余时长，恢复后继续并最终返回。
+func TestSleepRun_PauseResume(t *testing.T) {
+	ctx := ext.New(nil)
+	done := make(chan error, 1)
+	start := time.Now()
+	go func() {
+		_, err := sleepRun(ctx, v1.Act{Params: map[string]any{"duration": "400ms"}}, nil)
+		done <- err
+	}()
+
+	time.Sleep(100 * time.Millisecond)
+	ctx.Pause()
+	pausedAt := time.Since(start)
+
+	select {
+	case err := <-done:
+		t.Fatalf("sleep finished while paused: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	// 暂停时不应提前收敛，且已等待时长明显小于暂停加观察窗口。
+	if elapsed := time.Since(start); elapsed < pausedAt+250*time.Millisecond {
+		t.Fatalf("elapsed %v unexpected", elapsed)
+	}
+
+	ctx.Resume()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("err = %v, want nil", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("sleep did not finish after resume")
+	}
+}

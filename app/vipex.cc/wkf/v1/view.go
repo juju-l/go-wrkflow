@@ -4,15 +4,17 @@ import "time"
 
 // InstanceView 列表用只读投影
 type InstanceView struct {
-	ID              InstanceID     `json:"id"`
-	Status          InstanceStatus `json:"status"`
-	TemplateID      TemplateID     `json:"templateId"`
-	TemplateVersion string         `json:"templateVersion"`
-	Description     string         `json:"description"`
-	Reason          string         `json:"reason"`
-	CreTime         time.Time      `json:"creTime"`
-	UpTime          time.Time      `json:"upTime"`
-	DlvTime         time.Time      `json:"dlvTime"`
+	ID     InstanceID     `json:"id"`
+	Status InstanceStatus `json:"status"`
+	// IsPause 实例根是否处于暂停态（节点级暂停不影响该值）。
+	IsPause         bool       `json:"isPause"`
+	TemplateID      TemplateID `json:"templateId"`
+	TemplateVersion string     `json:"templateVersion"`
+	Description     string     `json:"description"`
+	Reason          string     `json:"reason"`
+	CreTime         time.Time  `json:"creTime"`
+	UpTime          time.Time  `json:"upTime"`
+	DlvTime         time.Time  `json:"dlvTime"`
 }
 
 // InstanceDetailView 详情用只读投影，全量返回节点与动作树
@@ -28,10 +30,12 @@ type NodeView struct {
 	Level    NodeLevel  `json:"level"`
 	Status   NodeStatus `json:"status"`
 	IsResume bool       `json:"isResume"`
-	Output   Output     `json:"output"`
-	Err      string     `json:"err"`
-	CostMS   int64      `json:"costMs"`
-	Acts     []ActView  `json:"acts"`
+	// IsPause 有效暂停态：自身为暂停根或任一祖先为暂停根。
+	IsPause bool      `json:"isPause"`
+	Output  Output    `json:"output"`
+	Err     string    `json:"err"`
+	CostMS  int64     `json:"costMs"`
+	Acts    []ActView `json:"acts"`
 }
 
 type ActView struct {
@@ -56,7 +60,7 @@ type TemplateView struct {
 // TemplateDetailView 模板详情：在列表视图基础上携带原始模板内容与结构化步骤骨架。
 type TemplateDetailView struct {
 	TemplateView
-	Content string       `json:"content"`
+	Content string        `json:"content"`
 	Stages  []TplNodeView `json:"stages"`
 }
 

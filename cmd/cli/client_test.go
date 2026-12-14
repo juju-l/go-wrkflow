@@ -126,13 +126,17 @@ func TestControlActions(t *testing.T) {
 	if err := c.Resume("inst-1", "n1"); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.Pause("inst-1"); err != nil {
+	// 不传节点即整实例暂停，传节点则只停该子树，覆盖两种请求体。
+	if err := c.Pause("inst-1", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Pause("inst-1", "n1"); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.Terminate("inst-1", "manual"); err != nil {
 		t.Fatal(err)
 	}
-	if len(paths) != 3 {
+	if len(paths) != 4 {
 		t.Fatalf("paths = %v", paths)
 	}
 }

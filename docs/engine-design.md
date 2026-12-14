@@ -35,7 +35,7 @@ stateDiagram-v2
     WaitingDepends --> Skipped: 前置 Failed / Skipped
     Running --> Succeeded: 执行成功
     Running --> Failed: 重试耗尽
-    Running --> Suspended: IsSuspend / 人工暂停
+    Running --> Suspended: IsSuspend（模板休眠）/ 实例根 Pause（isPause）
     Suspended --> Running: Resume 唤醒
     Succeeded --> [*]
     Failed --> [*]
@@ -49,7 +49,7 @@ stateDiagram-v2
 ```mermaid
 stateDiagram-v2
     [*] --> Running: Run
-    Running --> Suspended: Pause / 节点挂起
+    Running --> Suspended: 实例根 Pause / 全部节点休眠
     Suspended --> Running: Resume
     Running --> Completed: 全部节点 Succeeded
     Running --> Failed: 节点 Failed 且不可恢复
@@ -93,6 +93,7 @@ flowchart LR
 ```
 internal/engine/
 ├── engine.go      入口、依赖装配、v1.Engine 实现、Recover / Cancel / WaitInstance
+├── pause.go       Pause / Resume 子树作用域控制、isPause 落盘与级联放行
 ├── runner.go      stage / step / task 层级调度与节点超时判定
 ├── action.go      动作执行、Retry / Timeout、ActRecord 写入
 ├── machine.go     状态迁移校验与推进
@@ -105,9 +106,9 @@ internal/engine/
 | 时机 | 事件 | 写入记录 |
 |---|---|---|
 | 实例终结/挂起/恢复/终止 | Completed / Failed / Terminated / Suspended / Resumed（启动**不发** Started；InstanceTimeout 预留未发布） | InstanceRecord |
-| 节点状态变更 | NodePending / WaitingDepends / Running / Succeeded / Failed / Skipped / Suspended / Resumed / Timeout | NodeRecord |
+| 节点状态变更 | NodePending / WaitingDepends / Running / Succeeded / Failed / Skipped / Suspended / Resumed / Timeout / NodePaused / NodeReleased | NodeRecord |
 | 动作执行 | ActStarted / Succeeded / Failed / Skipped（ActTimeout 预留未发布，超时失败走 ActFailed；带 ActKind） | ActRecord |
-| 唤醒操作 | 执行事件 + `OpResume` 审计事件**双发** | 审计记录 |
+| 唤醒 / 暂停操作 | 执行事件（NodeResumed / NodePaused / NodeReleased）+ `OpResume` / `OpPause` 审计事件**双发** | 审计记录 |
 | 系统 | SystemStarted / Stopped / Unknown | — |
 
 > 注：`InstanceStarted / InstanceTimeout / ActTimeout` 常量已在 v1 定义，但当前发布路径未触发；接入方不应依赖这三类事件。
@@ -118,13 +119,20 @@ internal/engine/
 
 ## 8. 挂起 / 恢复 / 终止语义
 
-- **挂起粒度**：当前节点及全部子节点中断；恢复同粒度。
-- **挂起仅存在于** Stage / Step / Task，Act 不涉及。
+区分两类“停下”：模板声明的**休眠**（`isSuspend` → `IsResume`）与运行期**暂停**（`isPause`）。二者互不覆盖，可叠加。
+
+- **挂起粒度**：模板休眠只认 `isSuspend` 声明的节点，Act 不涉及。
+- **暂停粒度**：`Pause(id, nodeID)` 作用于目标节点及其全部后代；`nodeID` 为空即实例根。祖先与兄弟不受影响。
+- **控制态实现**：每层各自持 `state`，`State()`/`WaitPause()` 沿父链上溯（`Cancelled > Paused > Running`），整棵树共享一个 `cond` 唤醒；`InstanceState.ctxs` 维护节点 ctx 注册表。
+- **闸门**：`runner` 在 Stage/Step/Task `markRunning` 后插入 `child.WaitPause()`；暂停时节点 `Status` 保持 `Running`，仅 `isPause=true`。实例根暂停才将实例置 `Suspended` 并发布 `InstanceSuspended`，节点级暂停发布 `NodePaused`，放行发布 `NodeReleased`；两者都写审计 `OpPause` / `OpResume`。
+- **落盘粒度**：`isPause` 只写在作用域根，视图投影沿 `ParentID` 派生有效值，避免文件仓储 N 次写盘。
+- **重启**：`Recover` 遇 `isPause` 实例保持 `Suspended` 不自动续跑；`Resume` 时若无运行态则重建并从断点续跑。
+- **超时/取消**：`WaitPause` 被 `Cancel` 或 ctx 到期立即唤醒并返回错误，动作按失败处理（闸门失败发布 `NodeTimeout` 并置节点 Failed）。
 - **唤醒防重**：
   - IsResume 表示是否唤醒过，默认 false；
-  - 首次收到唤醒：先置 IsResume=true，再执行任务；
+  - 首次收到唤醒：先置 IsResume=true，再执行任务；执行失败回滚为 false，允许再次唤醒；
   - IsResume=true 后重复唤醒：拒绝，返回 `ErrAlreadyResumed`（此时任务可能仍在执行，并非已完成）。
-- **终止**：实例级清理，已终止实例再操作返回 `ErrTerminated`。
+- **终止**：实例级清理，置 `Terminated`、清 `isPause`、`Async.Cancel()` 中断编排；已终止实例再操作返回 `ErrTerminated`。已完成/已失败实例调用 `Pause` 返回 `ErrTerminated`，对非运行中节点暂停返回 `ErrNodeNotRunning`。
 
 ## 9. 定稿决策点（已确认）
 
@@ -150,7 +158,8 @@ internal/engine/
 
 - **restapi（业务服务端）**：唯一持有 engine / bus / audit / repo / registry，对外提供三套接入面。启动扫描 `-config` 目录全部 `.yml/.yaml` 入库，`Recover()` 续跑未完成实例。
   - REST 资源面：`POST /api/v1/instances`（body `{"templateId":"...","vars":{...}}`，按模板 ID 拉起，异步返回 `{"instanceId":"..."}`，实例 ID 为 UUID v4）；`GET /api/v1/templates`、`GET /api/v1/templates/{id}`（不存在 404）；`GET /api/v1/instances`（分页）、`GET /api/v1/instances/{id}`（不存在 404）。
-  - 控制面：`POST /api/v1/instances/{id}/resume`（body `{"nodeId":"..."}`）、`/pause`、`/terminate`（body `{"reason":"..."}`）。
+  - 控制面：`POST /api/v1/instances/{id}/resume`、`/pause`（body `{"nodeId":"..."}`，省略即实例根）、`/terminate`（body `{"reason":"..."}`）。`pause`/`resume` 的 `nodeId` 指向 Stage/Step/Task 时，作用域为该节点及其全部后代。
+  - 暂停语义：`isPause` 只写在作用域根，视图按 `ParentID` 链派生有效值；被闸住的节点 `Status` 保持 `Running`；实例根暂停才把实例置 `Suspended`。`Recover` 对 `isPause` 实例保持 `Suspended`，等人工 `Resume` 后重建运行态从断点续跑。
   - WS 推送面：gorilla/websocket，`GET /ws/events`；过滤 `instance` / `node` / `type`（逗号多类型）AND 关系；`since=<RFC3339>` 断线补发，先推 audit 历史再推实时；单写泵保证写安全，30s 心跳。
   - CORS 默认全放行（`Allow-Origin: *`，预检 204）；预留 `Authenticator` 鉴权钩子，默认放行。
 - **cli（REST 客户端）**：不装配引擎/总线，经 HTTP 调 restapi；子命令覆盖模板/实例查询、`run` 创建并轮询、`resume/pause/terminate` 控制。轮询默认 1s 间隔、增量打印节点进度，到终态输出详情树；超时可配。

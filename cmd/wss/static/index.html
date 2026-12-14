@@ -153,6 +153,26 @@
       background: var(--c-resumed); color: #fff; font-size: 10px;
       border-radius: 5px; padding: 1px 5px;
     }
+    .node .pause-badge {
+      position: absolute; top: -4px; left: 8px;
+      background: #d29922; color: #fff; font-size: 10px;
+      border-radius: 5px; padding: 1px 5px;
+    }
+    .node.is-paused .circle { outline: 2px dashed #d29922; outline-offset: 2px; }
+    /* 控件占固定槽位但不显示，悬浮时显现，避免悬浮引起布局跳动或滚动区域裁切。 */
+    .node .node-ctrl {
+      margin-top: 1px; white-space: nowrap; visibility: hidden;
+      background: #1f6feb; color: #fff; border: 0; border-radius: 5px;
+      font-size: 10px; padding: 1px 7px; cursor: pointer;
+    }
+    .node:hover .node-ctrl { visibility: visible; }
+    .node .node-ctrl.release, .group-title .scope-ctrl.release { background: #d29922; }
+    .group-title .scope-ctrl {
+      margin-left: auto; display: none; white-space: nowrap;
+      background: #1f6feb; color: #fff; border: 0; border-radius: 5px;
+      font-size: 10px; padding: 1px 7px; cursor: pointer;
+    }
+    .group-title:hover .scope-ctrl { display: inline-block; }
     .arrow { flex: 0 0 auto; width: 24px; height: 2px; background: var(--border); position: relative; margin: 0 4px; margin-top: 12px; }
     .arrow::after {
       content: ""; position: absolute; right: -1px; top: -4px;
@@ -459,6 +479,18 @@
         name.textContent = stage.desc || stage.id;
         title.appendChild(tag);
         title.appendChild(name);
+
+        // Stage 级作用域控制：悬浮标题显示，暂停/恢复整段（Stage 及其下全部 Task）。
+        const stageNode = nodesById.get(stage.id) || { id: stage.id, level: "Stage", status: "Pending", isPause: false };
+        const scopeCtrl = document.createElement("button");
+        scopeCtrl.className = "scope-ctrl" + (stageNode.isPause ? " release" : "");
+        scopeCtrl.textContent = stageNode.isPause ? "恢复整段" : "暂停整段";
+        scopeCtrl.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          togglePause(stageNode, scopeCtrl);
+        });
+        title.appendChild(scopeCtrl);
+
         group.appendChild(title);
 
         const chain = document.createElement("div");
@@ -499,12 +531,19 @@
 
     function buildNode(node) {
       const wrap = document.createElement("div");
-      wrap.className = "node";
+      wrap.className = "node" + (node.isPause ? " is-paused" : "");
 
       const circle = document.createElement("div");
       circle.className = "circle";
       circle.style.background = statusColor(node);
       circle.textContent = (node.id || "?").slice(-1).toUpperCase();
+
+      if (node.isPause) {
+        const pb = document.createElement("span");
+        pb.className = "pause-badge";
+        pb.textContent = "暂停";
+        wrap.appendChild(pb);
+      }
 
       if (node.isResume) {
         const badge = document.createElement("span");
@@ -520,14 +559,46 @@
       sub.className = "sub";
       sub.textContent = node.status || "Pending";
 
+      // 悬浮操作：未暂停显示“暂停”，已暂停显示“恢复”。
+      const ctrl = document.createElement("button");
+      ctrl.className = "node-ctrl" + (node.isPause ? " release" : "");
+      ctrl.textContent = node.isPause ? "恢复" : "暂停";
+      ctrl.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        togglePause(node, ctrl);
+      });
+
+
       wrap.appendChild(circle);
       wrap.appendChild(label);
       wrap.appendChild(sub);
+      wrap.appendChild(ctrl);
 
       wrap.addEventListener("mouseenter", (ev) => showNodeTooltip(ev, node));
       wrap.addEventListener("mousemove", moveTooltip);
       wrap.addEventListener("mouseleave", hideTooltip);
       return wrap;
+    }
+
+    // togglePause 对节点作用域执行暂停/恢复，成功后刷新详情。
+    async function togglePause(node, btn) {
+      const host = $("host").value.trim();
+      const instId = activeInstance || $("instance").value.trim();
+      if (!host || !instId || !node.id) return;
+      const releasing = !!node.isPause;
+      btn.disabled = true;
+      try {
+        await fetch(`http://${host}/api/v1/instances/${instId}/${releasing ? "resume" : "pause"}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ nodeId: node.id }),
+        });
+        await fetchDetail(instId);
+      } catch (e) {
+        /* 忽略网络错误，保留原状 */
+      } finally {
+        btn.disabled = false;
+      }
     }
 
     function buildArrow() {
@@ -559,6 +630,7 @@
       tooltip.appendChild(row("层级", node.level));
       tooltip.appendChild(row("状态", node.status));
       if (node.isResume) tooltip.appendChild(row("恢复", "已唤醒"));
+      if (node.isPause) tooltip.appendChild(row("暂停", "已暂停（点击恢复）"));
       if (isTimeout(node)) tooltip.appendChild(row("类型", "超时"));
       tooltip.appendChild(row("耗时", fmtMs(node.costMs)));
       tooltip.appendChild(row("错误", node.err || "-"));
@@ -585,20 +657,26 @@
         tooltip.appendChild(acts);
       }
       tooltip.style.display = "block";
-      moveTooltip(ev);
+      ttAnchor = ev.currentTarget.getBoundingClientRect();
+      moveTooltip();
     }
 
-    function moveTooltip(ev) {
-      const pad = 14;
-      let x = ev.clientX + pad;
-      let y = ev.clientY + pad;
+    // moveTooltip 保持位置稳定：浮层锚定节点右侧而非光标，避免遮住节点与悬浮暂停按钮。
+    let ttAnchor = null;
+    function moveTooltip() {
+      if (!ttAnchor) return;
+      const pad = 10;
       const rect = tooltip.getBoundingClientRect();
-      if (x + rect.width > window.innerWidth - 8) x = ev.clientX - rect.width - pad;
-      if (y + rect.height > window.innerHeight - 8) y = ev.clientY - rect.height - pad;
+      let x = ttAnchor.right + 12;
+      if (x + rect.width > window.innerWidth - pad) x = ttAnchor.left - rect.width - 12;
+      if (x < pad) x = pad;
+      let y = ttAnchor.top - 4;
+      if (y + rect.height > window.innerHeight - pad) y = window.innerHeight - rect.height - pad;
+      if (y < pad) y = pad;
       tooltip.style.left = x + "px";
       tooltip.style.top = y + "px";
     }
-    function hideTooltip() { tooltip.style.display = "none"; }
+    function hideTooltip() { tooltip.style.display = "none"; ttAnchor = null; }
 
     // ---- 最新状态栏 ----
     function renderLatest(evt) {

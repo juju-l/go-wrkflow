@@ -16,8 +16,8 @@ type stubExec struct {
 	err    error
 }
 
-func (s *stubExec) Name() v1.ActionName       { return s.name }
-func (s *stubExec) SetName(n v1.ActionName)  { s.name = n }
+func (s *stubExec) Name() v1.ActionName     { return s.name }
+func (s *stubExec) SetName(n v1.ActionName) { s.name = n }
 func (s *stubExec) Execute(_ *ext.AsynCtx, _ v1.Act, _ v1.Logger) (v1.Output, error) {
 	s.called = true
 	return s.out, s.err

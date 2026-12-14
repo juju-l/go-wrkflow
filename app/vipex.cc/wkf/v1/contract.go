@@ -14,8 +14,11 @@ type Engine interface {
 	ImportTemplateDir(dir string) error
 	// RunByTemplateID 按已入库模板 ID 取模板并拉起实例。
 	RunByTemplateID(tplID TemplateID, vars map[string]any) (InstanceID, error)
+	// Resume 恢复指定作用域：nodeID 为空表示实例根；
+	// 作用域内存在未唤醒的 isSuspend 节点时走唤醒路径，否则放行被暂停的子树。
 	Resume(instanceID InstanceID, nodeID NodeID) error
-	Pause(instanceID InstanceID) error
+	// Pause 暂停指定作用域及其全部后代：nodeID 为空表示实例根。
+	Pause(instanceID InstanceID, nodeID NodeID) error
 	Terminate(instanceID InstanceID, reason string) error
 	GetInstance(instanceID InstanceID) (*InstanceDetailView, error)
 	ListInstances(query PageQuery) (*PageResult, error)

@@ -21,7 +21,7 @@
 ### 1.1 代码结构
 
 ```
-app/go-wrkflow/v1/   单包文件级拆分（不含实现）
+app/vipex.cc/wkf/v1/   单包文件级拆分（不含实现）
   contract.go      行为契约：Engine/Executor/Registry/Subscription/Repository
   cross.go         横切抽象：EventBus/Event/AuditLogger/Logger/事件常量/错误变量
   model.go         领域模型：FlowTpl/Stage/Step/Task/Ext/Retry/Meta/Act/Output + 标识符 + 状态枚举
@@ -163,16 +163,16 @@ cmd/restapi|cli|wss/  服务端(restapi)与客户端(cli/wss)入口；执行器�
 | 操作 | 现状 | 说明 |
 | --- | --- | --- |
 | `Run` | 已实现 | 异步拉起实例 |
-| `Pause` | 已实现 | 实例置 Suspended，落库并发事件 |
-| `Resume` | 已实现 | 仅认 Suspended 节点；从内存运行态取模板 ref 重跑动作链/子树；重复唤醒有 `ErrAlreadyResumed` 防护 |
-| `Terminate` | 已实现 | 实例置 Terminated，落库并发事件；不中止在跑动作 goroutine |
+| `Pause` | 已实现 | 子树作用域暂停：`isPause` 只写作用域根，节点 ctx 置 Paused；节点级不改实例状态，实例根暂停置 Suspended；发 `InstanceSuspended` / `NodePaused` + 审计 `OpPause` |
+| `Resume` | 已实现 | 先级联清 `isPause` 并放行闸门（无运行态则重建续跑）；模板休眠路径仅认 Suspended 节点，先置 `IsResume` 再执行、失败回滚；重复唤醒有 `ErrAlreadyResumed` 防护 |
+| `Terminate` | 已实现 | 实例置 Terminated、清 `isPause`、`Async.Cancel()` 中断编排；在跑动作 goroutine 不可强杀 |
 | `Cancel` | 已实现 | 置 Failed + Reason，调 `Async.Cancel()` 中断编排；终态幂等；不中止在跑动作 goroutine |
-| `Recover` | 已实现 | 重启后续跑非终态实例 |
+| `Recover` | 已实现 | 重启后续跑非终态实例；`isPause` 实例保持 Suspended 跳过，等人工 Resume |
 
 ### 6.3 缺口
 
 - **Cancel 收尾待完善**：终态取值已定为 Failed + 原因（主动取消写传入 reason，超时回填 deadline 原因），不引入独立 Cancelled 状态；暂停（Suspended，可恢复）与取消（Failed，不可恢复）语义已分离。在跑动作 goroutine 不可强杀，需等其返回，资源清理链路待补。
-- **Resume 重启不可用**：同进程唤醒依赖内存运行态；重启后挂起实例只能走 `Recover`，而 `Recover` 对 Suspended 是保持等待，唤醒链路在重启后不完整。
+- **暂停已接线（原缺口关闭）**：`Pause`/`Resume` 现在同时改控制态并闸住子树；闸门位于 Stage/Step/Task 起点，动作内部长循环仍需分段自查（`ctx.Err()` + `ctx.WaitPause()`）才能秒级停下。已暂停实例重启后由 `Resume` 重建运行态从断点续跑。
 - **失败重试/补偿**：仅有动作级 `Retry`；实例级失败重试、补偿动作、失败分支编排未实现。
 - **跨节点状态可见性**：成功节点把 Main 输出写入实例根 `AsynCtx.global`（key=节点 ID），后置动作经 `GetGlobal` 读取；实例 Vars 与 global 变量作用域/覆盖规则尚未成文。旧 `v1.Context` 接口及其三套实现已移除。
 

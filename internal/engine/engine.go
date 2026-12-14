@@ -49,7 +49,7 @@ type Option func(*Engine)
 
 func WithRegistry(r v1.Registry) Option     { return func(e *Engine) { e.registry = r } }
 func WithRepository(r v1.Repository) Option { return func(e *Engine) { e.repo = r } }
-func WithEventBus(b v1.EventBus) Option      { return func(e *Engine) { e.bus = b } }
+func WithEventBus(b v1.EventBus) Option     { return func(e *Engine) { e.bus = b } }
 func WithAudit(a v1.AuditLogger) Option     { return func(e *Engine) { e.audit = a } }
 func WithLogger(l v1.Logger) Option         { return func(e *Engine) { e.log = l } }
 func WithHost(host string) Option           { return func(e *Engine) { e.host = host } }
@@ -122,6 +122,7 @@ func (e *Engine) Run(tpl *v1.FlowTpl, vars map[string]any) (v1.InstanceID, error
 		async.SetGlobal(k, v)
 	}
 	st := runtime.NewInstanceState(inst, tpl, async)
+	st.RegisterCtx("", async)
 	e.runtime.Put(inst.ID, st)
 
 	go func() {
@@ -162,6 +163,15 @@ func (e *Engine) Recover() error {
 		if instanceTerminal(inst.Status) {
 			continue
 		}
+		// 暂停中的实例不自动续跑：保持 Suspended，等 Resume 重建运行态后续跑。
+		if inst.IsPause {
+			if inst.Status != v1.InstanceSuspended {
+				inst.Status = v1.InstanceSuspended
+				inst.UpTime = time.Now()
+				_ = e.repo.SaveInstance(inst)
+			}
+			continue
+		}
 		tpl, err := e.recoverTemplate(inst)
 		if err != nil {
 			e.log.Warn("recover: load template failed",
@@ -174,6 +184,7 @@ func (e *Engine) Recover() error {
 			async.SetGlobal(k, v)
 		}
 		st := runtime.NewInstanceState(inst, tpl, async)
+		st.RegisterCtx("", async)
 		e.runtime.Put(inst.ID, st)
 		go e.recoverInstance(inst, tpl, async, st)
 	}
@@ -224,6 +235,10 @@ func (e *Engine) recoverStage(inst *v1.InstanceRecord, stage *v1.Stage, async *e
 	case v1.NodeSucceeded, v1.NodeSuspended:
 		return
 	}
+	// 暂停子树保持原状，等 Resume 恢复后继续。
+	if node.IsPause {
+		return
+	}
 
 	resetForRerun(node)
 	start := time.Now()
@@ -249,6 +264,10 @@ func (e *Engine) recoverStep(inst *v1.InstanceRecord, parentID string, step *v1.
 	}
 	switch node.Status {
 	case v1.NodeSucceeded, v1.NodeSuspended:
+		return
+	}
+	// 暂停子树保持原状，等 Resume 恢复后继续。
+	if node.IsPause {
 		return
 	}
 
@@ -347,84 +366,6 @@ func findRecord(inst *v1.InstanceRecord, id v1.NodeID) *v1.NodeRecord {
 	return nil
 }
 
-
-func (e *Engine) Resume(instanceID v1.InstanceID, nodeID v1.NodeID) error {
-	inst, err := e.repo.LoadInstance(instanceID)
-	if err != nil {
-		return v1.ErrNotFound
-	}
-	if inst.Status == v1.InstanceTerminated {
-		return v1.ErrTerminated
-	}
-
-	var node *v1.NodeRecord
-	for _, n := range inst.Nodes {
-		if n.ID == nodeID {
-			node = n
-			break
-		}
-	}
-	if node == nil {
-		return v1.ErrNotFound
-	}
-	if node.IsResume {
-		return v1.ErrAlreadyResumed
-	}
-	if node.Status != v1.NodeSuspended {
-		return v1.ErrSuspended
-	}
-
-	// 首次唤醒：先置 IsResume=true，再执行任务
-	node.IsResume = true
-
-	st, ok := e.runtime.Get(instanceID)
-	if !ok || st.Template == nil {
-		return v1.ErrNotFound
-	}
-	ref := findNode(st.Template, nodeID)
-	if ref == nil {
-		return v1.ErrNotFound
-	}
-
-	switch ref.level {
-	case v1.LevelTask:
-		// 恢复路径：在现有挂起节点上执行动作链，不再受 IsSuspend 拦截
-		status, errMsg := e.runActionChain(node, &ref.task.Ext, st.Async)
-		e.finishNode(node, status, errMsg)
-		_ = e.repo.SaveNodeState(node)
-	case v1.LevelStage:
-		e.removeSubtree(inst, nodeID)
-		e.runStageOn(inst, ref.stage, node, true, st.Async)
-	case v1.LevelStep:
-		e.removeSubtree(inst, nodeID)
-		e.runStepOn(inst, ref.step, node, true, st.Async)
-	}
-
-	inst.Status = summarize(inst.Nodes)
-	inst.UpTime = time.Now()
-	_ = e.repo.SaveInstance(inst)
-
-	// 唤醒双发：节点恢复事件 + OpResume 审计事件
-	e.publish(v1.EventNodeResumed, inst.ID, node.ID, "", "", nil)
-	e.publish(v1.EventOpResume, inst.ID, node.ID, "", "", nil)
-	return nil
-}
-
-func (e *Engine) Pause(instanceID v1.InstanceID) error {
-	inst, err := e.repo.LoadInstance(instanceID)
-	if err != nil {
-		return v1.ErrNotFound
-	}
-	if inst.Status == v1.InstanceTerminated {
-		return v1.ErrTerminated
-	}
-	inst.Status = v1.InstanceSuspended
-	inst.UpTime = time.Now()
-	_ = e.repo.SaveInstance(inst)
-	e.publish(v1.EventInstanceSuspended, inst.ID, "", "", "", nil)
-	return nil
-}
-
 func (e *Engine) Terminate(instanceID v1.InstanceID, reason string) error {
 	inst, err := e.repo.LoadInstance(instanceID)
 	if err != nil {
@@ -433,6 +374,21 @@ func (e *Engine) Terminate(instanceID v1.InstanceID, reason string) error {
 	if inst.Status == v1.InstanceTerminated {
 		return v1.ErrTerminated
 	}
+	// 优先改运行态持有的实例指针，保证后台编排 goroutine 可见同一对象。
+	if st, ok := e.runtime.Get(instanceID); ok {
+		inst = st.Record
+		inst.IsPause = false
+		inst.Status = v1.InstanceTerminated
+		inst.Reason = reason
+		inst.UpTime = time.Now()
+		inst.DlvTime = time.Now()
+		_ = e.repo.SaveInstance(inst)
+		// 终止需真正打断在跑编排：取消实例上下文，动作经 ctx.Done 尽快返回。
+		st.Async.Cancel()
+		e.publish(v1.EventInstanceTerminated, inst.ID, "", "", reason, nil)
+		return nil
+	}
+	inst.IsPause = false
 	inst.Status = v1.InstanceTerminated
 	inst.Reason = reason
 	inst.UpTime = time.Now()
@@ -671,4 +627,3 @@ func (e *Engine) removeSubtree(inst *v1.InstanceRecord, rootID v1.NodeID) {
 	}
 	inst.Nodes = filtered
 }
-
