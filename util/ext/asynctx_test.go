@@ -240,6 +240,9 @@ func TestPause_CancelOverridesPause(t *testing.T) {
 	go func() { done <- child.WaitPause() }()
 
 	child.Cancel()
+	if !errors.Is(child.Err(), context.Canceled) {
+		t.Fatalf("ctx err = %v, want context.Canceled right after Cancel", child.Err())
+	}
 	select {
 	case err := <-done:
 		if !errors.Is(err, context.Canceled) {

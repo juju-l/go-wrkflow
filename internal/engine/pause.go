@@ -80,21 +80,32 @@ func (e *Engine) Resume(instanceID v1.InstanceID, nodeID v1.NodeID) error {
 	}
 
 	// ① 控制态放行
+	// 恢复的作用域可能不是调用方传入的那个节点：根暂停覆盖整棵树，子节点上的
+	// “恢复”应解释为放行实例根；节点只有继承来的暂停位时，应放行最近的暂停根，
+	// 否则会返回成功但上层仍然暂停。
 	released := false
+	releaseRoot := nodeID
 	cleared := []v1.NodeID(nil)
-	if nodeID == "" {
-		if inst.IsPause {
-			inst.IsPause = false
-			released = true
-		}
-	} else if node := findRecord(inst, nodeID); node.IsPause || pausedAncestor(inst, node) {
+	switch {
+	case inst.IsPause:
+		inst.IsPause = false
+		released, releaseRoot = true, ""
+	case nodeID == "":
+		// 未暂停，交给后续分支判断（可能落入模板休眠唤醒）。
+	case findRecord(inst, nodeID).IsPause:
 		cleared = e.clearPause(inst, nodeID)
-		released = true
+		released, releaseRoot = true, nodeID
+	default:
+		if root := pausedAncestorNode(inst, findRecord(inst, nodeID)); root != nil {
+			cleared = e.clearPause(inst, root.ID)
+			released, releaseRoot = true, root.ID
+		}
 	}
 
 	if released {
 		if hasRuntime {
-			for _, id := range append([]v1.NodeID{nodeID}, cleared...) {
+			ids := append([]v1.NodeID{nodeID, releaseRoot}, cleared...)
+			for _, id := range ids {
 				if c, ok := st.Ctx(id); ok {
 					c.Resume()
 				}
@@ -185,18 +196,21 @@ func (e *Engine) clearPause(inst *v1.InstanceRecord, rootID v1.NodeID) []v1.Node
 	return cleared
 }
 
-// pausedAncestor 判断节点是否存在处于暂停态的祖先。
-func pausedAncestor(inst *v1.InstanceRecord, node *v1.NodeRecord) bool {
-	for cur := node; cur != nil && cur.ParentID != ""; {
+// pausedAncestorNode 返回最近的处于暂停态的祖先节点；没有则返回 nil。
+func pausedAncestorNode(inst *v1.InstanceRecord, node *v1.NodeRecord) *v1.NodeRecord {
+	if node == nil {
+		return nil
+	}
+	for cur := node; cur.ParentID != ""; {
 		cur = findRecord(inst, cur.ParentID)
 		if cur == nil {
-			return false
+			return nil
 		}
 		if cur.IsPause {
-			return true
+			return cur
 		}
 	}
-	return false
+	return nil
 }
 
 // subtreeIDs 返回以 rootID 为根的子树全部节点 ID（含根）。

@@ -126,6 +126,8 @@ internal/engine/
 - **控制态实现**：每层各自持 `state`，`State()`/`WaitPause()` 沿父链上溯（`Cancelled > Paused > Running`），整棵树共享一个 `cond` 唤醒；`InstanceState.ctxs` 维护节点 ctx 注册表。
 - **闸门**：`runner` 在 Stage/Step/Task `markRunning` 后插入 `child.WaitPause()`；暂停时节点 `Status` 保持 `Running`，仅 `isPause=true`。实例根暂停才将实例置 `Suspended` 并发布 `InstanceSuspended`，节点级暂停发布 `NodePaused`，放行发布 `NodeReleased`；两者都写审计 `OpPause` / `OpResume`。
 - **落盘粒度**：`isPause` 只写在作用域根，视图投影沿 `ParentID` 派生有效值，避免文件仓储 N 次写盘。
+- **投影口径**：已进入终态（`Succeeded / Failed / Skipped`）的节点不派生暂停态——暂停只表达"未完成且被闸住"，已完成节点保持原色。
+- **恢复落点**：`Resume` 放行的是**暂停根**而非调用方节点。实例根暂停时对任意子节点恢复等价于放行整树；节点只有继承暂停位时，向上找最近的暂停根整体放行，避免"返回成功但上层仍暂停"。
 - **重启**：`Recover` 遇 `isPause` 实例保持 `Suspended` 不自动续跑；`Resume` 时若无运行态则重建并从断点续跑。
 - **超时/取消**：`WaitPause` 被 `Cancel` 或 ctx 到期立即唤醒并返回错误，动作按失败处理（闸门失败发布 `NodeTimeout` 并置节点 Failed）。
 - **唤醒防重**：
@@ -144,14 +146,14 @@ internal/engine/
 6. 节点 CostMS 只统计 Running 区间，不含挂起与等待依赖的空闲时间。
 7. 编排为**异步**：`Run(tpl, save, vars)` 在派发前可选先执行一次业务落库（`save` 非空，失败即返回且不建实例），随后落 Running 实例并登记运行态、立即返回实例 ID，编排在后台 goroutine；`WaitInstance(id, timeout)` 阻塞等待终结，供 CLI / 测试 / 同步调用方使用。节点 child 超时/取消即打断等待，但底层动作 goroutine 不可强杀；实例级总 deadline 由根 `AsynCtx` 默认 72h 兜底（`WithInstanceTimeout` 可覆盖），到期自动取消。
 8. **进度可观察**：节点（Stage/Step/Task）进入执行时置 Running、回写仓储并发布 `NodeRunning`；动作开始/成功/失败分别发布 `ActStarted/ActSucceeded/ActFailed`。事件经总线推送 WS 订阅方，并同步入审计支持断线补发；REST 轮询详情也能读到 Running 节点。
-9. **持久化与续跑**：默认文件仓储落盘实例/节点/动作/模板 JSON，审计事件按实例分文件落 JSONL；模板启动由 `ImportTemplateDir` 扫描配置目录 `.yml/.yaml` 入库，`Recover()` 扫描非终态实例从断点续跑，模板按 ID+Version+Description 三键读回。已 Succeeded 子树跳过，Suspended 保持等待唤醒，中断节点重跑未完成部分（要求动作幂等）。`Cancel` 置 Failed + 原因并中断后台编排，终态不引入独立 Cancelled 状态。
+9. **持久化与续跑**：默认文件仓储落盘实例/节点/动作/模板 JSON，审计事件一条一个 JSON 文件（`events/<事件ID>.json` 平铺）；模板启动由 `ImportTemplateDir` 扫描配置目录 `.yml/.yaml` 入库，`Recover()` 扫描非终态实例从断点续跑，模板按 ID+Version+Description 三键读回。已 Succeeded 子树跳过，Suspended 保持等待唤醒，中断节点重跑未完成部分（要求动作幂等）。`Cancel` 置 Failed + 原因并中断后台编排，终态不引入独立 Cancelled 状态。
 
 ## 10. 横切与入口实现现状
 
 ### 横切（internal）
 
 - **eventbus**：非阻塞扇出，发布者永不阻塞；订阅 channel 满时按慢订阅策略丢弃事件，丢弃计数经 `Dropped()` 暴露供监控。需不丢事件时由订阅方使用足够缓冲 channel 或替换持久化总线。
-- **audit**：适配层转发仓储，`Query` 支持按实例 ID、操作人、起止时间范围过滤，空条件不过滤；审计事件落 JSONL 并启动回填，重启后 WS 历史可补发。
+- **audit**：适配层转发仓储，`Query` 支持按实例 ID、操作人、起止时间范围过滤，空条件不过滤；审计事件一条一个 JSON 文件并启动回填，重启后 WS 历史可补发。
 - **logger**：基于标准库 `log` 输出级别 + 结构化字段（key=value），后端可替换为 zap 等。
 
 ### 入口（cmd，C/S 分离）
@@ -160,9 +162,11 @@ internal/engine/
   - REST 资源面：`POST /api/v1/instances`（body `{"templateId":"...","vars":{...}}`，按模板 ID 拉起，异步返回 `{"instanceId":"..."}`，实例 ID 为 UUID v4）；`GET /api/v1/templates`、`GET /api/v1/templates/{id}`（不存在 404）；`GET /api/v1/instances`（分页）、`GET /api/v1/instances/{id}`（不存在 404）。
   - 控制面：`POST /api/v1/instances/{id}/resume`、`/pause`（body `{"nodeId":"..."}`，省略即实例根）、`/terminate`（body `{"reason":"..."}`）。`pause`/`resume` 的 `nodeId` 指向 Stage/Step/Task 时，作用域为该节点及其全部后代。
   - 暂停语义：`isPause` 只写在作用域根，视图按 `ParentID` 链派生有效值；被闸住的节点 `Status` 保持 `Running`；实例根暂停才把实例置 `Suspended`。`Recover` 对 `isPause` 实例保持 `Suspended`，等人工 `Resume` 后重建运行态从断点续跑。
+  - 业务名反查：`GET /api/v1/instances/{id}/name` 用实例 ID 查 biz 存储返回 `{instanceId,name}`，无记录返回 200 + 空串；`InstanceView` 不含 name。
   - WS 推送面：gorilla/websocket，`GET /ws/events`；过滤 `instance` / `node` / `type`（逗号多类型）AND 关系；`since=<RFC3339>` 断线补发，先推 audit 历史再推实时；单写泵保证写安全，30s 心跳。
+  - CLI 协议面：`GET /cli` + `Upgrade: cli/v1`，升级后帧式一问一答，服务端只接受 `/api/` 路径并复用同一 mux；协议细节见 `cmd/restapi/README.md`。
   - CORS 默认全放行（`Allow-Origin: *`，预检 204）；预留 `Authenticator` 鉴权钩子，默认放行。
-- **cli（REST 客户端）**：不装配引擎/总线，经 HTTP 调 restapi；子命令覆盖模板/实例查询、`run` 创建并轮询、`resume/pause/terminate` 控制。轮询默认 1s 间隔、增量打印节点进度，到终态输出详情树；超时可配。
+- **cli（cli/v1 客户端）**：不装配引擎/总线，经 CLI 专用协议（`Upgrade: cli/v1`，握手后按「长度前缀 + 类型 + JSON」一问一答）调 restapi，服务端复用 REST 同一套 mux/handler，**不做 HTTP 回退**；子命令覆盖模板/实例查询、`run` 创建并轮询、`pause/resume --node`、`terminate` 控制。轮询默认 1s 间隔、增量打印节点进度，到终态输出详情树；超时可配。
 - **wss（WS 客户端）**：极简静态服务，仅托管内置调试页；页面作为 WS 客户端连 restapi `/ws/events`，并可经 REST 创建实例。自身不持有引擎、总线或审计。
 
 ### 仍预留（待对齐后落地）

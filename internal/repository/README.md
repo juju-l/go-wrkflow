@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS wkf_instances (
     template_version VARCHAR(32)  NOT NULL DEFAULT '',
     description      VARCHAR(255) NOT NULL DEFAULT '',
     status           VARCHAR(24)  NOT NULL DEFAULT '',
+    is_pause         BOOLEAN      NOT NULL DEFAULT FALSE,
     vars             JSONB        NOT NULL DEFAULT '{}'::jsonb,
     reason           VARCHAR(255) NOT NULL DEFAULT '',
     cre_time         TIMESTAMPTZ  NOT NULL,
@@ -54,6 +55,7 @@ CREATE TABLE IF NOT EXISTS wkf_nodes (
     level       VARCHAR(16)  NOT NULL DEFAULT '',
     template_id VARCHAR(64)  NOT NULL DEFAULT '',
     status      VARCHAR(24)  NOT NULL DEFAULT '',
+    is_pause    BOOLEAN      NOT NULL DEFAULT FALSE,
     is_resume   BOOLEAN      NOT NULL DEFAULT FALSE,
     input       JSONB        NOT NULL DEFAULT '{}'::jsonb,
     output      JSONB        NOT NULL DEFAULT '{}'::jsonb,
@@ -164,6 +166,7 @@ type nodeModel struct {
 	Level      string         `gorm:"column:level"`
 	TemplateID string         `gorm:"column:template_id"`
 	Status     string         `gorm:"column:status"`
+	IsPause    bool           `gorm:"column:is_pause"`
 	IsResume   bool           `gorm:"column:is_resume"`
 	Input      datatypes.JSON `gorm:"column:input"`
 	Output     datatypes.JSON `gorm:"column:output"`
@@ -185,6 +188,7 @@ type instanceModel struct {
 	TemplateVersion string       `gorm:"column:template_version"`
 	Description     string       `gorm:"column:description"`
 	Status          string       `gorm:"column:status"`
+	IsPause         bool         `gorm:"column:is_pause"`
 	Vars            datatypes.JSON `gorm:"column:vars"`
 	Reason          string       `gorm:"column:reason"`
 	CreTime         time.Time    `gorm:"column:cre_time"`
@@ -510,6 +514,7 @@ func toInstanceModel(inst *v1.InstanceRecord) *instanceModel {
 		TemplateVersion: inst.TemplateVersion,
 		Description:     inst.Description,
 		Status:          string(inst.Status),
+		IsPause:         inst.IsPause,
 		Vars:            marshalJSON(inst.Vars),
 		Reason:          inst.Reason,
 		CreTime:         inst.CreTime,
@@ -530,6 +535,7 @@ func toInstanceRecord(m *instanceModel) *v1.InstanceRecord {
 		TemplateVersion: m.TemplateVersion,
 		Description:     m.Description,
 		Status:          v1.InstanceStatus(m.Status),
+		IsPause:         m.IsPause,
 		Vars:            unmarshalMap(m.Vars),
 		Reason:          m.Reason,
 		CreTime:         m.CreTime,
@@ -550,6 +556,7 @@ func toNodeModel(n *v1.NodeRecord) *nodeModel {
 		Level:      string(n.Level),
 		TemplateID: n.TemplateID,
 		Status:     string(n.Status),
+		IsPause:    n.IsPause,
 		IsResume:   n.IsResume,
 		Input:      marshalJSON(n.Input),
 		Output:     marshalJSON(n.Output),
@@ -574,6 +581,7 @@ func toNodeRecord(m *nodeModel) *v1.NodeRecord {
 		Level:      v1.NodeLevel(m.Level),
 		TemplateID: m.TemplateID,
 		Status:     v1.NodeStatus(m.Status),
+		IsPause:    m.IsPause,
 		IsResume:   m.IsResume,
 		Input:      unmarshalMap(m.Input),
 		Output:     unmarshalOutput(m.Output),
@@ -714,7 +722,7 @@ if err != nil {
 `QueryEvents` 仅按 `Timestamp` 升序排序，**没有稳定的次级排序键**：
 
 - 同一毫秒/微秒内产生的多条事件（例如一个 Task 完成后连带触发的 Stage 汇总、后继派发）时间戳可能相同，返回顺序在内存切片与文件加载之间不保证一致；
-- 文件布局为"一条一个文件"且平铺，落盘顺序不再天然保留（JSONL 追加顺序即写入顺序），只能依赖时间戳；
+- 文件布局为"一条一个文件"且平铺，落盘顺序不再天然保留（不再有追加式日志的写入顺序），只能依赖时间戳；
 - 事件 ID 为 UUID v4，不含时间信息，不能作为排序依据。
 
 当前处理：接受该限制，调用方如需严格的同刻顺序，可在 `Payload` 中自行写入业务序号后按该字段二次排序。后续若需要强顺序，建议给 `wkf_events` 增加自增 `seq` 列（SQL 后端）或在 `Event` 结构上补一个单调序号字段。

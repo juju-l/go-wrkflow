@@ -255,6 +255,15 @@ func TestListInstances(t *testing.T) {
 	if page.List[0].TemplateID != "flow-a" {
 		t.Fatalf("view template id mismatch: %s", page.List[0].TemplateID)
 	}
+
+	// 缺省分页参数要回显归一化结果（page=1、size=总数），不能把 0/0 原样返回。
+	def, err := e.ListInstances(v1.PageQuery{})
+	if err != nil {
+		t.Fatalf("list default failed: %v", err)
+	}
+	if def.Page != 1 || def.Size != def.Total {
+		t.Fatalf("default paging mismatch: page=%d size=%d total=%d", def.Page, def.Size, def.Total)
+	}
 }
 
 const actionTimeoutTpl = `

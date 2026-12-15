@@ -103,14 +103,16 @@ runtime.Store
 | 操作 | 行为 | 是否中止在跑动作 goroutine |
 | --- | --- | --- |
 | `Pause(id, nodeID)` | 作用域根（`nodeID` 为空即实例根）落 `isPause=true`，并把该节点 ctx 置 `Paused`；实例根暂停时实例置 `Suspended` 并发 `InstanceSuspended`，节点级暂停发 `NodePaused`；两者都发审计 `OpPause` | 否；在跑动作不被强杀，但节点的 `WaitPause` 闸门会阻塞其后继 |
-| `Resume(id, nodeID)` | 先清根与全部后代的 `isPause` 并逐个 `ctx.Resume()` 放行；实例根无运行态（如重启后）则重建运行态从断点续跑。再走模板休眠唤醒：仅认 `Suspended` 节点，先置 `IsResume=true` 再执行，失败回滚为 `false`；重复唤醒返回 `ErrAlreadyResumed` | 否；`WaitPause` 被唤醒后动作自行继续 |
+| `Resume(id, nodeID)` | 恢复作用域落在**暂停根**：实例根暂停时对任意子节点恢复等价于放行整树；节点只有继承暂停位时向上找到最近的暂停根整体放行（不再出现"返回成功但上层仍暂停"）。实例根无运行态（如重启后）则重建运行态从断点续跑。再走模板休眠唤醒：仅认 `Suspended` 节点，先置 `IsResume=true` 再执行，失败回滚为 `false`；重复唤醒返回 `ErrAlreadyResumed` | 否；`WaitPause` 被唤醒后动作自行继续 |
 | `Terminate(id, reason)` | 实例置 `Terminated`、清 `isPause`，落库并发 `InstanceTerminated`，随后 `Async.Cancel()` 中断编排 | 否；在跑动作继续直到返回 |
 | `Cancel(id, reason)` | 置实例 `Failed`、`Reason=reason` 并落库发 `InstanceFailed`，再调运行态 `Async.Cancel()` 中断编排；终态幂等。终态统一 **Failed + Reason**，不引入独立 Cancelled 状态 | 否；在跑动作 goroutine 不被强杀，只等其返回 |
 | `Recover()` | 重启后扫描非终态实例，重建运行态并后台续跑；`isPause` 实例保持 `Suspended` 跳过，等人工 `Resume` | — |
 
-- **暂停作用域**：`Pause`/`Resume` 以“目标节点 + 全部后代”为单位；祖先与兄弟不受影响。控制态由 `isPause` 持久化，视图沿 `ParentID` 链派生有效值。
+- **暂停作用域**：`Pause`/`Resume` 以“目标节点 + 全部后代”为单位；祖先与兄弟不受影响。控制态由 `isPause` 持久化，视图沿 `ParentID` 链派生有效值；**已进入终态（Succeeded/Failed/Skipped）的节点不派生暂停态**，暂停只表达“未完成且被闸住”。
 - **控制态模型**：每个层级各自持有 `state`，`State()`/`WaitPause()` 沿父链上溯计算（`Cancelled > Paused > Running`），同一棵树共享一个 `cond` 做唤醒；父暂停即子暂停，子暂停不污染父。
+- **取消顺序**：`AsynCtx.Cancel()` 先取消底层 `ctx`，再置 `Cancelled` 并广播，保证被唤醒的 `WaitPause()` 一定能拿到 `ctx.Err()`（`context.Canceled`），不会出现“状态已取消但 Err 仍为 nil”的竞态。
 - **闸门位置**：`runner` 在 Stage/Step/Task 三处 `markRunning` 之后插入 `child.WaitPause()`，因此暂停在节点边界即时生效；动作内部的长循环需自行分段检查才能“秒级”停下（参考 `cmd/restapi/sleep.go` 的 `sleepPausable`）。
+- **HTTP 状态码**：控制面 `ErrNotFound` → 404；`ErrSuspended / ErrNodeNotRunning / ErrAlreadyResumed / ErrTerminated` 这类时机冲突 → 409；其余 → 500。
 - **挂起粒度**：模板休眠（`isSuspend`）仅存在于 Stage / Step / Task，Act 不涉及；运行中暂停可作用于任意上述层级。
 - **唤醒防重**：`IsResume` 标记是否唤醒过；首次唤醒先置 `IsResume=true` 再执行，执行失败回滚为 `false` 以保证可重试；`IsResume=true` 时重复唤醒拒绝（此时任务可能仍在执行，并非已完成）。
 

@@ -61,7 +61,7 @@ func TestFileRepositoryReload(t *testing.T) {
 	}
 }
 
-// TestFileRepositoryEventsReload 模拟重启：事件按实例分目录、一条一个 JSON 文件，
+// TestFileRepositoryEventsReload 模拟重启：事件平铺在 events/ 下、一条一个 JSON 文件，
 // 重建仓储后历史事件应能从文件读回并按条件过滤。
 func TestFileRepositoryEventsReload(t *testing.T) {
 	dir := t.TempDir()

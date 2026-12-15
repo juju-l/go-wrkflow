@@ -190,18 +190,16 @@ func (c *AsynCtx) Resume() {
 
 // Cancel 置 Cancelled 并取消内嵌 ctx（触发 Done），广播唤醒等待方；重复调用幂等。
 func (c *AsynCtx) Cancel() {
+	// 先取消底层 ctx，再发布 Cancelled 并广播：保证被唤醒的 WaitPause 一定能读到
+	// ctx.Err()，不会出现“状态已 Cancelled 但 Err() 仍为 nil”而返回非 context 错误。
+	c.cancel()
 	c.ctl.mu.Lock()
+	defer c.ctl.mu.Unlock()
 	if c.state == Cancelled {
-		c.ctl.mu.Unlock()
 		return
 	}
 	c.state = Cancelled
 	c.ctl.cond.Broadcast()
-	c.ctl.mu.Unlock()
-	c.cancel()
-	c.ctl.mu.Lock()
-	c.ctl.cond.Broadcast()
-	c.ctl.mu.Unlock()
 }
 
 // WaitPause 在有效态为 Paused 时阻塞，直到 Resume / Cancel / ctx 取消或超时。

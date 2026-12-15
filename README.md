@@ -23,14 +23,15 @@ go-wrkflow/
 │   │   ├── persistence.go    记录结构与查询：InstanceRecord/NodeRecord/ActRecord/TemplateRecord/InstanceQuery
 │   │   ├── executor.go       执行器骨架：FuncExecutor / WrapInterrupt 与入口中断检查
 │   │   ├── biz_save.go       派发前业务落库回调 BizSaveFunc
+│   │   ├── biz_store.go      业务数据 SQL 执行口 BizStore + SQLResult
+│   │   ├── auth_store.go     认证数据 SQL 执行口 AuthStore
 │   │   └── view.go          只读投影：Instance/Node/Act/Template View + PageQuery/PageResult
-│   ├── v2/ v3/        后续版本占位（.gitkeep）
 ├── internal/
 │   ├── parser/        模板解析与校验
 │   ├── executor/      执行器注册表
 │   ├── repository/    仓储实现：内存 + 文件 JSON；业务/认证 FileStore 与原生 SQL SQLStore
 │   ├── eventbus/      全量订阅事件总线
-│   ├── audit/         操作审计适配层（历史落仓储 JSONL）
+│   ├── audit/         操作审计适配层（事件转仓储，一条一个 JSON 文件）
 │   ├── logger/        结构化日志
 │   ├── runtime/       实例运行时临时态
 │   ├── engine/        核心调度器（装配上述依赖）
@@ -40,8 +41,8 @@ go-wrkflow/
 │   └── id/           零依赖 UUID v4 生成（运行期实例标识）
 ├── config/            模板配置目录：启动扫描全部 .yml/.yaml 入库；内置 sleep 演示动作，其余动作需业务执行器注册
 ├── cmd/
-│   ├── restapi/       业务服务端：引擎 + 总线 + 仓储，REST 资源面 + 控制面 + WS 推送端点
-│   ├── cli/           REST 客户端：命令行，轮询实例进度（代替 curl/浏览器）
+│   ├── restapi/       业务服务端：引擎 + 总线 + 仓储，REST 资源面 + 控制面 + WS 推送 + CLI 协议端点
+│   ├── cli/           CLI 客户端（cli/v1 专用协议）：命令行，轮询实例进度（代替 curl/浏览器）
 │   └── wss/           WS 客户端：内置调试页静态服务，页面连 restapi 的 /ws/events
 ├── docs/
 └── go.mod
@@ -55,6 +56,7 @@ go-wrkflow/
 | `docs/async-lifecycle.md` | 异步 goroutine 生命周期、Run 登记时序、等待语义、运行态结构、控制操作影响与边界限制 |
 | `docs/recovery-persistence.md` | 文件 JSON 仓储布局、记录结构、写入/加载路径、Recover 续跑规则、恢复判定矩阵与文件后端局限 |
 | `docs/design-review.md` | 架构与异步/持久化评审、风险登记册、P0/P1/P2 待办与优化空间 |
+| `internal/repository/README.md` | 仓储落地参考：PostgreSQL 建表 SQL、GORM 模型与实现、事件留存决策与快照评估、FileStore / SQLStore 约定 |
 | `docs/scheduler-design.md` | 调度器职责边界、计划模型、misfire 补偿草案（当前未实现） |
 
 ## 分层约定
@@ -171,7 +173,7 @@ auth 存储需先有该用户记录：文件存储由 `SeedAdminAuth()` 写入 `
 
 ### 持久化与断点续跑
 
-- REST / WS 入口默认用**本地文件仓储**（`-data` 目录，默认 `./data`）：实例、节点、动作、模板落盘 JSON，审计事件按实例分文件落 JSONL，启动时加载回内存；后续可替换为 DB/Redis 后端，引擎编排不变。
+- REST / WS 入口默认用**本地文件仓储**（`-data` 目录，默认 `./data`）：实例、节点、动作、模板落盘 JSON，审计事件一条一个 JSON 文件（`events/<事件ID>.json` 平铺），启动时加载回内存；后续可替换为 DB/Redis 后端，引擎编排不变。
 - 启动时 `Recover()` 扫描非终态实例并从断点续跑：已 `Succeeded` 的子树跳过；`Suspended` 保持等待人工 `Resume`；中断在 `Running/Pending/Failed` 的节点保留已成功后代，重跑未完成部分。
 - 模板按 **ID + Version + Description** 三键定位读回。
 - 中断节点重跑**要求业务动作幂等**（下单/扣库存等不可重复生效）；`Cancel` 置 Failed + 原因并中断后台编排，终态不引入独立 Cancelled 状态。
@@ -195,8 +197,8 @@ go test ./...
 各入口单测覆盖：
 
 - `cmd/restapi`：三套协议并存——HTTP（REST）、WebSocket（`/ws/events`）、CLI（`/cli`，`Upgrade: cli/v1`）；CLI 协议帧编解码在 `cmd/restapi/proto.go`，握手与循环在 `cmd/restapi/cli.go`，业务逻辑与 REST 共用同一 mux；`cmd/cli` 按 cli/v1 直连，**不做 HTTP 回退**（代理剥离 Upgrade 时 CLI 不可用，需改用 `curl` 调 REST）
-- `cmd/restapi`：REST 实例/模板列表/详情（列表按 biz 记录补齐 `name`，约定的全局唯一业务名）/404、缺失 templateId、控制路由（resume/pause/terminate）、鉴权拒绝、CORS 预检；WS 全量广播、实例/类型过滤、断线补发、鉴权拒绝。
-- `cmd/cli`：HTTP 客户端各方法解码、控制动作、HTTP 错误、终态轮询（httptest mock 服务端）。
+- `cmd/restapi`：REST 实例/模板列表/详情（实例视图**不含业务名**，名称走 `GET /api/v1/instances/{id}/name` 单独反查）/404、缺失 templateId、控制路由（resume/pause/terminate，含暂停作用域与恢复 409 状态码）、鉴权拒绝、CORS 预检；WS 全量广播、实例/类型过滤、断线补发、鉴权拒绝。
+- `cmd/cli`：cli/v1 帧编解码黄金字节、升级握手与拒绝、控制动作与错误文案、终态轮询（httptest 起的 CLI 协议 mock 服务端）。
 - `cmd/wss`：内置调试页返回。
 - `internal/engine`：成功路径、依赖跳过、挂起恢复、终止、动作超时、节点超时、Stage 超时、Step 超时、Stage 挂起、Stage 恢复子树、跨节点输出、进度事件（NodeRunning / ActStarted / ActSucceeded 顺序）。
 - `internal/parser` `executor` `repository` `audit` `eventbus`：解析校验、注册表、仓储过滤分页、审计过滤、慢订阅丢弃。
@@ -212,8 +214,10 @@ go run ./cmd/restapi -addr :8080 -config ./config
   - `POST /api/v1/instances`，body `{"templateId":"<模板ID>","vars":{...}}`，异步返回 `201 {"instanceId":"..."}`（实例 ID 为 UUID）。
   - `GET /api/v1/templates`、`GET /api/v1/templates/{id}`
   - `GET /api/v1/instances?page=1&size=10`、`GET /api/v1/instances/{id}`
+  - `GET /api/v1/instances/{id}/name`：用实例 ID 反查 `biz.name`，无记录返回 200 + 空串（实例视图不含 name）
   - 控制面：`POST /api/v1/instances/{id}/resume`、`/pause`（body `{"nodeId":"..."}`，省略即实例根，传 Stage/Step/Task 则作用于该节点及全部后代）、`/terminate`（body `{"reason":"..."}`）。
 - WS 推送面：`GET /ws/events?instance=<ID>&node=<ID>&type=<Type[,Type]>&since=<RFC3339>`。
+- CLI 协议面：`GET /cli` + `Upgrade: cli/v1`，升级后按帧一问一答，服务端复用 REST 同一套 mux（详见 `cmd/restapi/README.md`）。
 
 ### CLI 客户端（cli/v1 协议）
 
@@ -221,12 +225,21 @@ go run ./cmd/restapi -addr :8080 -config ./config
 go run ./cmd/cli --server http://127.0.0.1:8080 templates ls
 go run ./cmd/cli --server http://127.0.0.1:8080 instances ls
 go run ./cmd/cli run --template <id> [--vars k=v,...] [--timeout 5m] [--no-wait]
-go run ./cmd/cli resume <id> --node <nodeId>
-go run ./cmd/cli pause <id>
+go run ./cmd/cli pause <id>                    # 暂停整个实例（实例根作用域）
+go run ./cmd/cli pause <id> --node <nodeId>    # 只暂停该节点及其全部后代
+go run ./cmd/cli resume <id>                   # 放行整个实例
+go run ./cmd/cli resume <id> --node <nodeId>   # 恢复该节点作用域
 go run ./cmd/cli terminate <id> [--reason ...]
 ```
 
-CLI 不装配引擎，经 REST 拉取实例详情；默认 1s 间隔轮询、增量打印节点进度，到终态输出详情树。
+`pause` / `resume` 的节点作用域参数是 `--node <nodeId>`（长选项，值可为 Stage / Step / Task 的节点 ID）：
+
+- **省略 `--node`**（或传空串）等价于实例根：暂停整个实例，实例状态置 `Suspended`；恢复则放行整棵树。
+- **带 `--node`** 时作用域是"该节点 + 全部后代"，祖先与兄弟不受影响；暂停只落盘作用域根的 `isPause`，其余节点由视图派生。
+- 对**继承暂停位**的节点执行 `resume`（比如恢复暂停 Stage 下的某个 Task）会向上找到最近的暂停根并整体放行；实例根处于暂停时，对任意子节点 `resume` 等价于恢复实例。
+- 已进入终态的节点（`Succeeded / Failed / Skipped`）不接受 `pause`，节点还没被创建（没跑到过也没暂停过）时会返回 404。
+
+CLI 不装配引擎，经 cli/v1 连接拉取实例详情（服务端复用 REST 同一套 handler）；默认 1s 间隔轮询、增量打印节点进度，到终态输出详情树。
 
 cli 采用 CLI 专用协议（`Upgrade: cli/v1`）：先 HTTP 升级，再按「长度前缀 + 类型 + JSON」一问一答，服务端复用 REST 的同一套 mux/handler。它**不做 HTTP 回退**——代理剥离 Upgrade、或服务端版本不符时直接报错退出；此时可临时用 `curl` 调 REST。协议细节与风险见 `cmd/restapi/README.md`。
 
@@ -248,7 +261,7 @@ go run ./cmd/wss -addr :8081
 - executor：执行器注册表（注册/按名取/注销）。
 - repository：内存实现 + 文件仓储（实例/节点/动作/模板落盘 JSON，审计事件一条一个 JSON 文件、`events/` 平铺，启动回填）；业务/认证数据提供 `FileStore`（`bizs/`、`auths/` 一行一 JSON，auth 含 admin 种子）与 `SQLStore`（原生 SQL）两种实现。
 - engine：实例创建（UUID v4 标识）、节点/动作编排、挂起/恢复/终止、事件发布、Record→View 投影、断点续跑 `Recover`、配置目录模板导入、按模板 ID 拉起实例、模板列表/详情查询、派发前业务落库 `BizSaveFunc`。
-- eventbus：非阻塞扇出、慢订阅丢弃计数；audit：适配层转发仓储，审计事件落 JSONL，按实例/操作人/时间过滤查询。
+- eventbus：非阻塞扇出、慢订阅丢弃计数；audit：适配层转发仓储，审计事件一条一个 JSON 文件，按实例/操作人/时间过滤查询。
 - util/id：零依赖 UUID v4 生成；util/ext：实例/节点异步生命周期上下文。
 
 ### 待落地
@@ -257,7 +270,7 @@ go run ./cmd/wss -addr :8081
 2. 动作中断检查：已提供 `FuncExecutor` / `WrapInterrupt` 骨架与入口 ctx 检查；长任务需在动作内部循环/IO 间隙监听 `ctx.Done()`、底层请求透传 ctx。Go 不可强杀 goroutine，动作本体不监听时，取消/超时后仍会跑到自然结束。
 3. `Cancel` 收尾资源清理：在跑动作 goroutine 不可强杀，待动作返回后释放；暂停（Suspended，可恢复）与取消（Failed，不可恢复）语义已分离。
 4. 并发控制与背压：并发槽位/工作队列，限制在跑实例与下游并发。
-5. 持久化后端：DB/Redis 替换文件仓储；审计事件当前已落文件 JSONL，随后端迁移入库。
+5. 持久化后端：DB/Redis 替换文件仓储；审计事件当前一条一个 JSON 文件，随后端迁移入库。
 6. executor 更名映射（`SetName`）与注册表一致性补全。
 
 ## 业务执行器接入参考（暂停 / 挂起生命周期）
@@ -273,7 +286,10 @@ go run ./cmd/wss -addr :8081
 
 - `nodeID` 省略（空）表示实例根，等于暂停/恢复整个实例；传入 `stage` / `step` / `task` 的 ID 则只作用于**该节点及其全部后代**，祖先与兄弟不受影响。
 - 暂停落盘只写作用域根的 `isPause`；视图里其余节点的 `isPause` 由 `ParentID` 链上溯派生（避免文件仓储 N 次落盘）。
+- **已进入终态的节点不会被投影成暂停态**：`Succeeded / Failed / Skipped` 的节点即使处在暂停作用域内，视图 `isPause` 仍为 `false`，页面上继续保持原有的完成色与角标；暂停态只表达"还没做完、被闸住了"。因此暂停 Stage 时看到的是"Stage 标题 + 未完成的 Task 暂停"，此前已完成的 Task 不会被标成暂停。
+- **恢复落在暂停根上而不是调用方节点上**：对继承来的暂停位（例如对暂停 Stage 下的 Task 点"恢复"）执行 `Resume`，引擎会向上找到最近的暂停根并整体放行；实例根处于暂停时，对任意子节点执行 `Resume` 等价于放行实例，不会返回"节点未暂停"。
 - 被闸住的节点 `Status` 仍是 `Running`，暂停态单独由 `isPause` 表达；实例根暂停时实例状态置 `Suspended`。
+- REST 状态码：`ErrNotFound` → 404；`ErrSuspended / ErrNodeNotRunning / ErrAlreadyResumed / ErrTerminated` 这类"时机不对"的状态冲突 → **409**；其余内部错误 → 500。
 - 暂停期间进程重启：`Recover` 遇到 `isPause` 的实例保持 `Suspended` 不自动续跑，等 `Resume` 时才重建运行态并从断点续跑。
 - 暂停计时：暂停期间不推进动作已等待时长，也不消耗 `timeout` 之外的业务进度（`cmd/restapi/sleep.go` 的 `sleepPausable` 是分段实现范例）。
 
@@ -287,7 +303,7 @@ go run ./cmd/wss -addr :8081
 
 ### 示例：支持运行中暂停的 `tst` 动作
 
-`cmd/restapi/tst.go`：
+示例代码（本仓库未内置该文件，可另存为 `cmd/restapi/tst.go` 后编译；内置的只有 `sleep`）：
 
 ```go
 package main

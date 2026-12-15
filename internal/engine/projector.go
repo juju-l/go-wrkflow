@@ -33,10 +33,12 @@ func projectDetail(inst *v1.InstanceRecord) *v1.InstanceDetailView {
 	for _, n := range inst.Nodes {
 		byID[n.ID] = n
 	}
-	// 实例根暂停等价于整棵树被闸住，所有节点视图都派生为暂停态。
+	// 实例根暂停等价于整棵树被闸住，未结束的节点视图都派生为暂停态；
+	// 已进入终态的节点（已完成/已跳过等）不会被暂停，展示上保持原色。
 	allPaused := inst.IsPause
 	for _, n := range inst.Nodes {
-		nodes = append(nodes, projectNode(n, allPaused || pausedInChain(byID, n)))
+		paused := (allPaused || pausedInChain(byID, n)) && !nodeTerminal(n.Status)
+		nodes = append(nodes, projectNode(n, paused))
 	}
 	return &v1.InstanceDetailView{
 		InstanceView: projectInstance(inst),

@@ -245,3 +245,92 @@ func TestProjectDetail_InstancePauseDerivesToNodes(t *testing.T) {
 		t.Fatal("running instance must not report paused")
 	}
 }
+
+// 根暂停覆盖整棵树：对任意子节点执行恢复都等价于放行实例根，不能返回“节点未暂停”。
+func TestResumeChildUnderInstancePauseReleasesRoot(t *testing.T) {
+	e := New()
+	be := &blockingExec{name: "block", started: make(chan struct{})}
+	ce := &countingExec{name: "quick"}
+	e.registry.Register(be)
+	e.registry.Register(ce)
+
+	instID, _ := e.Run(parseTpl(t, e, pauseTpl), nil, nil)
+	<-be.started
+
+	if err := e.Pause(instID, ""); err != nil {
+		t.Fatalf("pause instance failed: %v", err)
+	}
+	time.Sleep(60 * time.Millisecond)
+
+	detail, _ := e.GetInstance(instID)
+	if !detail.IsPause {
+		t.Fatal("instance should be paused")
+	}
+
+	if err := e.Resume(instID, "t1"); err != nil {
+		t.Fatalf("resume child under instance pause failed: %v", err)
+	}
+	wait(t, e, instID)
+
+	detail, _ = e.GetInstance(instID)
+	if detail.IsPause || detail.Status != v1.InstanceCompleted {
+		t.Fatalf("instance should be released and completed, got %s isPause=%v", detail.Status, detail.IsPause)
+	}
+	if got := atomic.LoadInt32(&ce.n); got != 1 {
+		t.Fatalf("t2 should run once after release, got %d", got)
+	}
+}
+
+// 继承暂停位的节点：恢复应放行最近的暂停根，而不是只清自己。
+func TestResumeInheritedPauseReleasesAncestor(t *testing.T) {
+	e := New()
+	be := &blockingExec{name: "block", started: make(chan struct{})}
+	ce := &countingExec{name: "quick"}
+	e.registry.Register(be)
+	e.registry.Register(ce)
+
+	instID, _ := e.Run(parseTpl(t, e, pauseTpl), nil, nil)
+	<-be.started
+
+	if err := e.Pause(instID, "s1"); err != nil {
+		t.Fatalf("pause stage failed: %v", err)
+	}
+	time.Sleep(60 * time.Millisecond)
+
+	if err := e.Resume(instID, "t1"); err != nil {
+		t.Fatalf("resume inherited pause failed: %v", err)
+	}
+	wait(t, e, instID)
+
+	detail, _ := e.GetInstance(instID)
+	if n := findNodeView(detail.Nodes, "s1"); n == nil || n.IsPause {
+		t.Fatalf("stage pause flag should be cleared, got %+v", n)
+	}
+	if detail.Status != v1.InstanceCompleted {
+		t.Fatalf("status mismatch: %s", detail.Status)
+	}
+}
+
+// 已进入终态的节点不再派生暂停展示，即使祖先处于暂停态。
+func TestPausedViewSkipsTerminalNodes(t *testing.T) {
+	inst := &v1.InstanceRecord{
+		ID:      "i1",
+		Status:  v1.InstanceSuspended,
+		IsPause: true,
+		Nodes: []*v1.NodeRecord{
+			{ID: "s1", Level: v1.LevelStage, Status: v1.NodeRunning, IsPause: true},
+			{ID: "st1", ParentID: "s1", Level: v1.LevelStep, Status: v1.NodeRunning},
+			{ID: "t1", ParentID: "st1", Level: v1.LevelTask, Status: v1.NodeSucceeded},
+			{ID: "t2", ParentID: "st1", Level: v1.LevelTask, Status: v1.NodeRunning},
+		},
+	}
+	detail := projectDetail(inst)
+	if n := findNodeView(detail.Nodes, "t1"); n == nil || n.IsPause {
+		t.Fatalf("succeeded task should not derive paused, got %+v", n)
+	}
+	for _, id := range []string{"s1", "st1", "t2"} {
+		if n := findNodeView(detail.Nodes, id); n == nil || !n.IsPause {
+			t.Fatalf("%s should derive paused, got %+v", id, n)
+		}
+	}
+}

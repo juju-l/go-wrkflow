@@ -121,6 +121,9 @@
       display: flex; align-items: center; gap: 12px;
     }
     .sb-label { font-size: 12px; font-weight: 600; white-space: nowrap; }
+    .op-msg { font-size: 12px; white-space: nowrap; }
+    .op-msg.err { color: #f85149; }
+    .op-msg.ok { color: #3fb950; }
     .sb-body {
       display: flex; flex-wrap: wrap; gap: 14px; align-items: center;
       font-size: 11px; color: var(--muted); flex: 1 1 auto; min-width: 0;
@@ -285,6 +288,7 @@
   <div class="statusbar">
     <span class="sb-label">最新事件</span>
     <div id="latest" class="sb-body"><span class="meta">暂无事件</span></div>
+    <span id="opMsg" class="op-msg"></span>
   </div>
 
   <div id="tooltip"></div>
@@ -521,7 +525,7 @@
           ev.stopPropagation();
           togglePause(stageNode, scopeCtrl);
         });
-        title.appendChild(scopeCtrl);
+        if (!isTerminalStatus(stageNode.status)) title.appendChild(scopeCtrl);
 
         group.appendChild(title);
 
@@ -591,7 +595,7 @@
       sub.className = "sub";
       sub.textContent = node.status || "Pending";
 
-      // 悬浮操作：未暂停显示“暂停”，已暂停显示“恢复”。
+      // 悬浮操作：未暂停显示“暂停”，已暂停显示“恢复”；终态节点不再提供控制。
       const ctrl = document.createElement("button");
       ctrl.className = "node-ctrl" + (node.isPause ? " release" : "");
       ctrl.textContent = node.isPause ? "恢复" : "暂停";
@@ -604,7 +608,7 @@
       wrap.appendChild(circle);
       wrap.appendChild(label);
       wrap.appendChild(sub);
-      wrap.appendChild(ctrl);
+      if (!isTerminalStatus(node.status)) wrap.appendChild(ctrl);
 
       wrap.addEventListener("mouseenter", (ev) => showNodeTooltip(ev, node));
       wrap.addEventListener("mousemove", moveTooltip);
@@ -612,7 +616,23 @@
       return wrap;
     }
 
-    // togglePause 对节点作用域执行暂停/恢复，成功后刷新详情。
+    // 终态节点不再参与暂停/恢复。
+    function isTerminalStatus(st) {
+      return st === "Succeeded" || st === "Failed" || st === "Skipped";
+    }
+
+    // opMsg 在底部状态栏给出一次操作结果提示，几秒后自动消失。
+    let opTimer = null;
+    function opMsg(text, ok) {
+      const el = $("opMsg");
+      if (!el) return;
+      el.textContent = text || "";
+      el.className = "op-msg " + (ok ? "ok" : "err");
+      if (opTimer) clearTimeout(opTimer);
+      if (text) opTimer = setTimeout(() => { el.textContent = ""; }, 6000);
+    }
+
+    // togglePause 对节点作用域执行暂停/恢复，失败时给出原因并保留原状。
     async function togglePause(node, btn) {
       const host = $("host").value.trim();
       const instId = activeInstance || $("instance").value.trim();
@@ -620,14 +640,24 @@
       const releasing = !!node.isPause;
       btn.disabled = true;
       try {
-        await fetch(`http://${host}/api/v1/instances/${instId}/${releasing ? "resume" : "pause"}`, {
+        const res = await fetch(`http://${host}/api/v1/instances/${instId}/${releasing ? "resume" : "pause"}`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ nodeId: node.id }),
         });
+        if (!res.ok) {
+          let msg = `HTTP ${res.status}`;
+          try {
+            const body = await res.json();
+            if (body && body.error) msg = body.error;
+          } catch (e) { /* 非 JSON 响应，保留状态码 */ }
+          opMsg(`${releasing ? "恢复" : "暂停"} ${node.id} 失败：${msg}`, false);
+          return;
+        }
+        opMsg(`${releasing ? "已恢复" : "已暂停"} ${node.id || "实例"}`, true);
         await fetchDetail(instId);
       } catch (e) {
-        /* 忽略网络错误，保留原状 */
+        opMsg(`${releasing ? "恢复" : "暂停"} ${node.id} 失败：${e}`, false);
       } finally {
         btn.disabled = false;
       }

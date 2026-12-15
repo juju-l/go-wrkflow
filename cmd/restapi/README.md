@@ -8,7 +8,7 @@
 go run ./cmd/restapi -addr :8080 -config ./config
 ```
 
-- `-data`：持久化目录（默认 `./data`），实例/节点/动作/模板落盘 JSON，审计事件按实例分文件落 JSONL。
+- `-data`：持久化目录（默认 `./data`），实例/节点/动作/模板落盘 JSON，审计事件一条一个 JSON 文件（`events/<事件ID>.json` 平铺）。
 - `-config`：模板目录（默认 `./config`），启动扫描全部 `.yml/.yaml` 入库。
 - 启动时 `Recover()` 续跑上次未完成的实例。
 
@@ -19,7 +19,7 @@ go run ./cmd/restapi -addr :8080 -config ./config
 | `POST` | `/api/v1/instances` | body `{"templateId":"...","vars":{...}}`，按模板 ID 拉起实例，返回 `201 {"instanceId":"..."}`（UUID v4） |
 | `GET` | `/api/v1/templates` | 模板列表 |
 | `GET` | `/api/v1/templates/{id}` | 模板详情（含原始内容与结构化步骤骨架 `stages`：Stage→Step→Task），不存在 404 |
-| `GET` | `/api/v1/instances?page=&size=` | 实例分页列表（含总数） |
+| `GET` | `/api/v1/instances?page=&size=` | 实例分页列表（含总数）；`page` 缺省 1，`size` 缺省取总数（不分页），响应回显归一化后的值 |
 | `GET` | `/api/v1/instances/{id}` | 实例详情（节点与动作树），不存在 404 |
 | `GET` | `/api/v1/instances/{id}/name` | 业务名反查 biz 记录，返回 `200 {"instanceId":"...","name":"..."}`；无记录时 `name` 为空串 |
 
@@ -34,7 +34,8 @@ go run ./cmd/restapi -addr :8080 -config ./config
 - `nodeId` 指向 Stage / Step / Task 时，作用域为该节点**及其全部后代**；省略即整个实例。
 - 暂停落盘只写作用域根的 `isPause`，视图按 `ParentID` 链派生；节点级暂停不改实例状态（实例仍 `Running`），实例根暂停才置 `Suspended`。
 - 暂停/恢复分别发布 `InstanceSuspended`（或 `NodePaused`）/ `NodeReleased`，并写审计 `OpPause` / `OpResume`。
-- 节点不存在返回 404；对非运行中节点暂停返回 500 + `node not running`；已终态实例返回 `ErrTerminated`。
+- 状态码分层：`ErrNotFound` → 404（实例或节点不存在，含"节点尚未被创建"）；`ErrNodeNotRunning`（对已终态节点暂停）、`ErrSuspended`（恢复时机不对）、`ErrAlreadyResumed`、`ErrTerminated` → **409**；其余内部错误 → 500。
+- 恢复落在暂停根上：实例根暂停时对任意子节点 `resume` 等价于恢复实例；节点只有继承暂停位时会向上找到最近的暂停根整体放行，不会出现"返回 200 但上层仍暂停"。
 
 ## WS 推送面
 
@@ -58,7 +59,7 @@ go run ./cmd/restapi -addr :8080 -config ./config
 | `bizs/` | 业务记录，`<id>.json`，由引擎派发前的 `BizSaveFunc` 写入 |
 | `auths/` | 认证记录，`<id>.json`；启动时若缺少 `admin` 则写入一条种子 |
 
-- 启动即执行 `SeedAdminAuth`：`auths` 为空时生成 `{id: <uuid>, name: "admin", creTime, upTime, dlvTime: null}`，已存在则跳过；
+- 启动即执行 `SeedAdminAuth`：`auths` 下没有 `name=admin` 的记录时生成 `{id: <uuid>, name: "admin", creTime, upTime, dlvTime: null}`，已存在则跳过（幂等）；
 - 引擎装配了 `WithBizStore(store)` 与 `WithAuthStore(store)`；`POST /api/v1/instances` 在 `handlers.go` 的 `createInstance` 内直接实现业务规则，每次创建写一条 `bizs/<uuid>.json`：
   - `name`：暂用 `inst-<序号>`（`bizSeq` 原子自增，启动按已落库实例数续号，失败不回退、允许跳号）；
   - `auth_id`：按当前用户名真实查询 auth 存储 `SELECT id FROM auth WHERE name = $1`（文件存储与 PostgreSQL 同一条 SQL）；

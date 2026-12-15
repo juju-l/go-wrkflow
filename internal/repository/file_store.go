@@ -21,7 +21,7 @@ import (
 
 // 文件存储的目录与文件名约定：
 //   - <root>/bizs/<id>.json  ：业务记录，由引擎派发前的 BizSaveFunc 产出、仅支持 INSERT；
-//   - <root>/auths/<id>.json ：认证记录，查询能力留空（返回 v1.ErrNotImplemented）。
+//   - <root>/auths/<id>.json ：认证记录，只支持等值查询；写入返回 v1.ErrNotImplemented。
 const (
 	dirBiz  = "bizs"
 	dirAuth = "auths"

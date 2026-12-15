@@ -213,12 +213,25 @@ func terminateInstance(e *engine.Engine) http.HandlerFunc {
 	}
 }
 
+// statusFor 把领域错误映射为合适的 HTTP 状态码：
+// 资源不存在 → 404，状态冲突（暂停/恢复/取消时机不对）→ 409，其余 → 500。
+func statusFor(err error) int {
+	switch {
+	case errors.Is(err, v1.ErrNotFound):
+		return http.StatusNotFound
+	case errors.Is(err, v1.ErrSuspended),
+		errors.Is(err, v1.ErrNodeNotRunning),
+		errors.Is(err, v1.ErrAlreadyResumed),
+		errors.Is(err, v1.ErrTerminated):
+		return http.StatusConflict
+	default:
+		return http.StatusInternalServerError
+	}
+}
+
 func writeJSON(w http.ResponseWriter, data any, err error) {
 	if err != nil {
-		status := http.StatusInternalServerError
-		if errors.Is(err, v1.ErrNotFound) {
-			status = http.StatusNotFound
-		}
+		status := statusFor(err)
 		w.WriteHeader(status)
 		_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
 		return

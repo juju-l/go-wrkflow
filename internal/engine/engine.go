@@ -448,7 +448,16 @@ func (e *Engine) ListInstances(query v1.PageQuery) (*v1.PageResult, error) {
 	for _, r := range recs {
 		list = append(list, projectInstance(r))
 	}
-	return &v1.PageResult{List: list, Total: total, Page: query.Page, Size: query.Size}, nil
+	// 回显归一化后的分页参数：page 缺省 1，size 缺省取总数（仓储层即按“不分页”处理），
+	// 避免调用方拿到 page=0/size=0 这种无法继续翻页的响应。
+	page, size := query.Page, query.Size
+	if page < 1 {
+		page = 1
+	}
+	if size < 1 {
+		size = total
+	}
+	return &v1.PageResult{List: list, Total: total, Page: page, Size: size}, nil
 }
 
 // ImportTemplateDir 扫描目录下全部 .yml/.yaml 模板并入库；单个文件解析失败时跳过并记录，不中断整体导入。

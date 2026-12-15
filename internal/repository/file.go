@@ -95,13 +95,10 @@ func (r *FileRepository) SaveContext(id v1.InstanceID, vars map[string]any) erro
 	return r.writeInstance(inst)
 }
 
-// SaveEvent 写入内存，并按 events/<实例ID>/<事件ID>.json 落盘一条记录一个文件。
+// SaveEvent 写入内存，并按 events/<事件ID>.json 落盘一条记录一个文件。
 func (r *FileRepository) SaveEvent(evt *v1.Event) error {
 	if evt == nil {
 		return r.MemoryRepository.SaveEvent(evt)
-	}
-	if err := checkEventInstance(evt); err != nil {
-		return err
 	}
 	if err := checkEventInstance(evt); err != nil {
 		return err

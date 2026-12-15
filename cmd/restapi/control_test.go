@@ -182,3 +182,41 @@ func TestPause_UnknownNodeNotFound(t *testing.T) {
 		t.Fatalf("status = %d, want 404", code)
 	}
 }
+
+// 根暂停后对子节点执行恢复：等价于放行整棵树，不能报 500。
+func TestResumeChildUnderInstancePause(t *testing.T) {
+	mux, e, tpl, started := newControlMux(t)
+	id := startSlow(t, e, tpl, started)
+
+	if code := postJSON(t, mux, "/api/v1/instances/"+string(id)+"/pause", ""); code != http.StatusOK {
+		t.Fatalf("pause status = %d", code)
+	}
+	time.Sleep(60 * time.Millisecond)
+
+	if code := postJSON(t, mux, "/api/v1/instances/"+string(id)+"/resume", `{"nodeId":"t1"}`); code != http.StatusOK {
+		t.Fatalf("resume child status = %d, want 200", code)
+	}
+	if err := e.WaitInstance(id, 5*time.Second); err != nil {
+		t.Fatalf("wait: %v", err)
+	}
+	if d := detailOf(t, mux, id); d.Status != v1.InstanceCompleted || d.IsPause {
+		t.Fatalf("instance should complete, got %s isPause=%v", d.Status, d.IsPause)
+	}
+}
+
+// 状态冲突类错误返回 409，便于前端区分“时机不对”与真正的服务端故障。
+func TestResumeConflictReturns409(t *testing.T) {
+	mux, e, tpl, started := newControlMux(t)
+	id := startSlow(t, e, tpl, started)
+	_ = e.Pause(id, "s1")
+	time.Sleep(60 * time.Millisecond)
+	_ = e.Resume(id, "s1")
+	if err := e.WaitInstance(id, 5*time.Second); err != nil {
+		t.Fatalf("wait: %v", err)
+	}
+
+	// 实例已完成后再次恢复：不存在的模板休眠唤醒 → 状态冲突。
+	if code := postJSON(t, mux, "/api/v1/instances/"+string(id)+"/resume", `{"nodeId":"t1"}`); code != http.StatusConflict {
+		t.Fatalf("resume after completed status = %d, want 409", code)
+	}
+}
