@@ -13,7 +13,7 @@ Scheduler 只负责**何时拉起哪个模板的实例**，不做流程编排；
 对接现有模块：
 
 - 模板：从 `TemplateRecord` 按 `(ID, Description, Version)` 取内容，交 parser 解析为 `FlowTpl`。
-- 引擎：只调 `Run(tpl, ctx)`，不触碰内部编排。
+- 引擎：只调 `Run(tpl, nil, vars)`（无业务落库需求时第二个参数传 `nil`），不触碰内部编排。
 - 事件/审计：触发事件复用现有 EventBus / AuditLogger。
 - 多机：当前内存实现为单例；分布式防重与锁后置。
 

@@ -119,7 +119,7 @@ func TestRunSuccess(t *testing.T) {
 	e.registry.Register(&fakeExec{name: "validate", out: v1.Output{"ok": true}, delay: 5 * time.Millisecond})
 
 	tpl := parseTpl(t, e, successTpl)
-	instID, err := e.Run(tpl, nil)
+	instID, err := e.Run(tpl, nil, nil)
 	if err != nil {
 		t.Fatalf("run failed: %v", err)
 	}
@@ -168,7 +168,7 @@ func TestDepSkipped(t *testing.T) {
 	e.registry.Register(&fakeExec{name: "failExec", runErr: v1.ErrNotFound})
 
 	tpl := parseTpl(t, e, depTpl)
-	instID, _ := e.Run(tpl, nil)
+	instID, _ := e.Run(tpl, nil, nil)
 	wait(t, e, instID)
 
 	detail, _ := e.GetInstance(instID)
@@ -193,7 +193,7 @@ func TestSuspendResume(t *testing.T) {
 	e.registry.Register(&fakeExec{name: "validate", out: v1.Output{}})
 
 	tpl := parseTpl(t, e, suspendTpl)
-	instID, _ := e.Run(tpl, nil)
+	instID, _ := e.Run(tpl, nil, nil)
 	wait(t, e, instID)
 
 	detail, _ := e.GetInstance(instID)
@@ -222,7 +222,7 @@ func TestTerminate(t *testing.T) {
 	e.registry.Register(&fakeExec{name: "validate", out: v1.Output{}})
 
 	tpl := parseTpl(t, e, successTpl)
-	instID, _ := e.Run(tpl, nil)
+	instID, _ := e.Run(tpl, nil, nil)
 	wait(t, e, instID)
 
 	if err := e.Terminate(instID, "manual stop"); err != nil {
@@ -242,7 +242,7 @@ func TestListInstances(t *testing.T) {
 	e.registry.Register(&fakeExec{name: "validate", out: v1.Output{}})
 
 	tpl := parseTpl(t, e, successTpl)
-	instID, _ := e.Run(tpl, nil)
+	instID, _ := e.Run(tpl, nil, nil)
 	wait(t, e, instID)
 
 	page, err := e.ListInstances(v1.PageQuery{Page: 1, Size: 10})
@@ -300,7 +300,7 @@ func TestActionTimeout(t *testing.T) {
 	e.registry.Register(&fakeExec{name: "slow", out: v1.Output{}, delay: 50 * time.Millisecond})
 
 	tpl := parseTpl(t, e, actionTimeoutTpl)
-	instID, _ := e.Run(tpl, nil)
+	instID, _ := e.Run(tpl, nil, nil)
 	wait(t, e, instID)
 
 	detail, _ := e.GetInstance(instID)
@@ -318,7 +318,7 @@ func TestNodeTimeout(t *testing.T) {
 	e.registry.Register(&fakeExec{name: "slow", out: v1.Output{}, delay: 30 * time.Millisecond})
 
 	tpl := parseTpl(t, e, nodeTimeoutTpl)
-	instID, _ := e.Run(tpl, nil)
+	instID, _ := e.Run(tpl, nil, nil)
 	wait(t, e, instID)
 
 	detail, _ := e.GetInstance(instID)
@@ -374,7 +374,7 @@ func TestStageTimeout(t *testing.T) {
 	e.registry.Register(&fakeExec{name: "slow", out: v1.Output{}, delay: 50 * time.Millisecond})
 
 	tpl := parseTpl(t, e, stageTimeoutTpl)
-	instID, _ := e.Run(tpl, nil)
+	instID, _ := e.Run(tpl, nil, nil)
 	wait(t, e, instID)
 
 	detail, _ := e.GetInstance(instID)
@@ -392,7 +392,7 @@ func TestStepTimeout(t *testing.T) {
 	e.registry.Register(&fakeExec{name: "slow", out: v1.Output{}, delay: 50 * time.Millisecond})
 
 	tpl := parseTpl(t, e, stepTimeoutTpl)
-	instID, _ := e.Run(tpl, nil)
+	instID, _ := e.Run(tpl, nil, nil)
 	wait(t, e, instID)
 
 	detail, _ := e.GetInstance(instID)
@@ -429,7 +429,7 @@ func TestStageSuspend(t *testing.T) {
 	e.registry.Register(&fakeExec{name: "validate", out: v1.Output{}})
 
 	tpl := parseTpl(t, e, stageSuspendTpl)
-	instID, _ := e.Run(tpl, nil)
+	instID, _ := e.Run(tpl, nil, nil)
 	wait(t, e, instID)
 
 	detail, _ := e.GetInstance(instID)
@@ -470,7 +470,7 @@ func TestStageResumeSubtree(t *testing.T) {
 	e.registry.Register(&fakeExec{name: "validate", out: v1.Output{}})
 
 	tpl := parseTpl(t, e, stageResumeTpl)
-	instID, _ := e.Run(tpl, nil)
+	instID, _ := e.Run(tpl, nil, nil)
 	wait(t, e, instID)
 
 	if err := e.Resume(instID, "s1"); err != nil {
@@ -500,9 +500,9 @@ func TestListTotal(t *testing.T) {
 	e.registry.Register(&fakeExec{name: "validate", out: v1.Output{}})
 
 	tpl := parseTpl(t, e, successTpl)
-	instID1, _ := e.Run(tpl, nil)
+	instID1, _ := e.Run(tpl, nil, nil)
 	wait(t, e, instID1)
-	instID2, _ := e.Run(tpl, nil)
+	instID2, _ := e.Run(tpl, nil, nil)
 	wait(t, e, instID2)
 
 	page, err := e.ListInstances(v1.PageQuery{Page: 1, Size: 10})
@@ -546,7 +546,7 @@ func TestCrossNodeOutput(t *testing.T) {
 	e.registry.Register(consumer)
 
 	tpl := parseTpl(t, e, crossOutputTpl)
-	instID, _ := e.Run(tpl, nil)
+	instID, _ := e.Run(tpl, nil, nil)
 	wait(t, e, instID)
 
 	detail, _ := e.GetInstance(instID)
@@ -568,7 +568,7 @@ func TestProgressEvents(t *testing.T) {
 	defer e.bus.Unsubscribe(sub)
 
 	tpl := parseTpl(t, e, successTpl)
-	instID, _ := e.Run(tpl, nil)
+	instID, _ := e.Run(tpl, nil, nil)
 	wait(t, e, instID)
 
 	var events []*v1.Event
@@ -712,7 +712,7 @@ func TestRunPersistsTemplate(t *testing.T) {
 	e := New(WithRepository(repo))
 	e.registry.Register(&fakeExec{name: "validate", out: v1.Output{"ok": true}})
 	tpl := parseTpl(t, e, successTpl)
-	instID, err := e.Run(tpl, nil)
+	instID, err := e.Run(tpl, nil, nil)
 	if err != nil {
 		t.Fatalf("run: %v", err)
 	}
@@ -746,7 +746,7 @@ func TestInstanceTimeout(t *testing.T) {
 	e.registry.Register(&fakeExec{name: "validate", delay: 600 * time.Millisecond})
 
 	tpl := parseTpl(t, e, successTpl)
-	instID, _ := e.Run(tpl, nil)
+	instID, _ := e.Run(tpl, nil, nil)
 	wait(t, e, instID)
 
 	detail, err := e.GetInstance(instID)
@@ -771,7 +771,7 @@ func TestInstanceCancel(t *testing.T) {
 	e.registry.Register(&fakeExec{name: "validate", delay: 500 * time.Millisecond})
 
 	tpl := parseTpl(t, e, successTpl)
-	instID, _ := e.Run(tpl, nil)
+	instID, _ := e.Run(tpl, nil, nil)
 
 	// 等待编排进入动作执行阶段，再经引擎方法主动取消。
 	time.Sleep(50 * time.Millisecond)
@@ -799,7 +799,7 @@ func TestInstanceCancelTerminal(t *testing.T) {
 	e.registry.Register(&fakeExec{name: "validate", out: v1.Output{}})
 
 	tpl := parseTpl(t, e, successTpl)
-	instID, _ := e.Run(tpl, nil)
+	instID, _ := e.Run(tpl, nil, nil)
 	wait(t, e, instID)
 
 	if err := e.Cancel(instID, "should not apply"); err != nil {

@@ -363,6 +363,29 @@
       return resp.json();
     }
 
+    // 业务名缓存：instanceID → biz.name。名称为空表示没有 biz 记录，回退显示实例 ID。
+    const nameCache = new Map();
+
+    // 单个实例的业务名按需实时反查（每 tab 一次），不进入实例视图。
+    async function fetchInstanceName(instanceId) {
+      if (nameCache.has(instanceId)) return nameCache.get(instanceId);
+      const host = $("host").value.trim();
+      const data = await fetchJSON(`http://${host}/api/v1/instances/${instanceId}/name`);
+      nameCache.set(instanceId, data.name || "");
+      return data.name || "";
+    }
+
+    // 名称到达后只更新对应 tab 的文本，避免整条 tab 栏重绘。
+    function applyName(instanceId, name) {
+      const bar = $("tabBar");
+      for (const tab of bar.children) {
+        if (tab.dataset && tab.dataset.id === instanceId) {
+          const label = tab.querySelector(".t-id");
+          if (label && name) label.textContent = name;
+        }
+      }
+    }
+
     async function fetchInstanceList() {
       const host = $("host").value.trim();
       const data = await fetchJSON(`http://${host}/api/v1/instances?page=1&size=100`);
@@ -370,6 +393,12 @@
       // 全量模式未指定实例时，默认预览第一个进行中实例。
       if (!activeInstance && instances.length) activeInstance = instances[0].id;
       renderTabs();
+      // 每个 tab 异步补业务名，失败静默（tab 继续显示实例 ID）。
+      instances.forEach((inst) => {
+        fetchInstanceName(inst.id)
+          .then((name) => { if (name) applyName(inst.id, name); })
+          .catch(() => {});
+      });
       if (activeInstance) fetchDetail(activeInstance).catch(() => {});
     }
 
@@ -416,7 +445,10 @@
         dot.style.background = inst.status === "Suspended" ? COLORS.Suspended : COLORS.Running;
         const id = document.createElement("span");
         id.className = "t-id";
-        id.textContent = inst.id;
+        // tab 优先显示业务名（biz.name，约定全局唯一），缺失时回退实例 ID。
+        id.textContent = nameCache.get(inst.id) || inst.id;
+        tab.dataset.id = inst.id;
+        tab.title = inst.id;
         const st = document.createElement("span");
         st.className = "t-status";
         st.textContent = inst.status;

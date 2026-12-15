@@ -102,7 +102,7 @@ cmd/restapi|cli|wss/  服务端(restapi)与客户端(cli/wss)入口；执行器�
 
 ### 4.1 当前实现模型
 
-- `Run(tpl, vars)`：先落库 `Running` 实例（实例 ID 为 UUID v4）→ `runtime.Put` 登记运行态（含 `done` 通道）→ **立即返回实例 ID**；编排跑在后台 goroutine。
+- `Run(tpl, save, vars)`：生成实例 ID（UUID v4）→ `save` 非空时先执行一次业务落库（失败即返回，不建实例）→ 落库 `Running` 实例 → `runtime.Put` 登记运行态（含 `done` 通道）→ **立即返回实例 ID**；编排跑在后台 goroutine。
 - 后台 goroutine：逐 Stage 调度，每个 Stage 完成后回写实例；全部结束后汇总终态、落库、发布实例终态事件、`close(done)`。
 - `WaitInstance(id, timeout)`：阻塞等待 `done` 通道关闭，超时返回 error，供 CLI/测试/同步调用方使用。
 - 并发登记：`runtime.Store` 读写锁；事件序号 `eventSeq` 加锁；仓储 map 加锁；事件总线读锁扇出。

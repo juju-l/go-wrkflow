@@ -142,7 +142,7 @@ internal/engine/
 4. 前置 Failed / Skipped → 后置 **Skipped**（方案 B）：后置未执行，不连带 Failed；实例整体仍按失败处理。
 5. Retry 作用域：**动作级**；Timeout 配置挂在节点 `ext.Timeout`，进入 Running 时派生子 `AsynCtx.WithTimeout` 承载，作用于该节点 Before/Main/After 动作链上的全部动作（`Act` 无独立 timeout 字段）；超时经 `child.Done()` 中途打断动作等待。
 6. 节点 CostMS 只统计 Running 区间，不含挂起与等待依赖的空闲时间。
-7. 编排为**异步**：`Run` 先落 Running 实例并登记运行态后立即返回实例 ID，编排在后台 goroutine；`WaitInstance(id, timeout)` 阻塞等待终结，供 CLI / 测试 / 同步调用方使用。节点 child 超时/取消即打断等待，但底层动作 goroutine 不可强杀；实例级总 deadline 由根 `AsynCtx` 默认 72h 兜底（`WithInstanceTimeout` 可覆盖），到期自动取消。
+7. 编排为**异步**：`Run(tpl, save, vars)` 在派发前可选先执行一次业务落库（`save` 非空，失败即返回且不建实例），随后落 Running 实例并登记运行态、立即返回实例 ID，编排在后台 goroutine；`WaitInstance(id, timeout)` 阻塞等待终结，供 CLI / 测试 / 同步调用方使用。节点 child 超时/取消即打断等待，但底层动作 goroutine 不可强杀；实例级总 deadline 由根 `AsynCtx` 默认 72h 兜底（`WithInstanceTimeout` 可覆盖），到期自动取消。
 8. **进度可观察**：节点（Stage/Step/Task）进入执行时置 Running、回写仓储并发布 `NodeRunning`；动作开始/成功/失败分别发布 `ActStarted/ActSucceeded/ActFailed`。事件经总线推送 WS 订阅方，并同步入审计支持断线补发；REST 轮询详情也能读到 Running 节点。
 9. **持久化与续跑**：默认文件仓储落盘实例/节点/动作/模板 JSON，审计事件按实例分文件落 JSONL；模板启动由 `ImportTemplateDir` 扫描配置目录 `.yml/.yaml` 入库，`Recover()` 扫描非终态实例从断点续跑，模板按 ID+Version+Description 三键读回。已 Succeeded 子树跳过，Suspended 保持等待唤醒，中断节点重跑未完成部分（要求动作幂等）。`Cancel` 置 Failed + 原因并中断后台编排，终态不引入独立 Cancelled 状态。
 

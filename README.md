@@ -22,12 +22,13 @@ go-wrkflow/
 │   │   ├── model.go         领域模型：FlowTpl/Stage/Step/Task/Ext/Retry/Meta/Act/Output + 标识符 + 状态枚举
 │   │   ├── persistence.go    记录结构与查询：InstanceRecord/NodeRecord/ActRecord/TemplateRecord/InstanceQuery
 │   │   ├── executor.go       执行器骨架：FuncExecutor / WrapInterrupt 与入口中断检查
+│   │   ├── biz_save.go       派发前业务落库回调 BizSaveFunc
 │   │   └── view.go          只读投影：Instance/Node/Act/Template View + PageQuery/PageResult
 │   ├── v2/ v3/        后续版本占位（.gitkeep）
 ├── internal/
 │   ├── parser/        模板解析与校验
 │   ├── executor/      执行器注册表
-│   ├── repository/    仓储实现：内存 + 文件 JSON
+│   ├── repository/    仓储实现：内存 + 文件 JSON；业务/认证 FileStore 与原生 SQL SQLStore
 │   ├── eventbus/      全量订阅事件总线
 │   ├── audit/         操作审计适配层（历史落仓储 JSONL）
 │   ├── logger/        结构化日志
@@ -79,11 +80,69 @@ go-wrkflow/
 调用方按需阻塞等待终结：
 
 ```go
-instID, _ := e.Run(tpl, nil)
+instID, _ := e.Run(tpl, nil, nil)          // 第二个参数为业务落库回调，nil 表示不落业务表
 _ = e.WaitInstance(instID, 30*time.Second) // 阻塞等待，超时返回 error
 ```
 
 适合单任务 40–50 分钟、整流程需要跑完的长流程场景：触发接口不被业务动作阻塞，进度经节点/动作事件与实例查询观察。
+
+### 派发前业务落库（BizSaveFunc）
+
+`Run` / `RunByTemplateID` 的第二个参数是业务落库回调，签名：
+
+```go
+type BizSaveFunc func(in map[string]any) (sql string, args []any, err error)
+```
+
+- `in` 固定两项：`in["vars"]`（调用方传入的规则参数**浅拷贝**）、`in["instanceId"]`（引擎刚生成的实例 ID）；不携带模板信息，需要时在闭包里捕获 `tpl.Metadata.ID`。
+- 回调返回**一条** SQL 与绑定参数，引擎交给 `WithBizStore` 注入的 `v1.BizStore` 执行一次，`ctx` 独立派生、默认 10s（`WithBizSaveTimeout` 可调）。
+- **时机是派发前**：SQL 在保存 `Running` 实例之前执行，失败直接返回错误且不创建实例，不会出现「实例在跑、业务行没写」的中间态；成功后才落实例、起后台 goroutine。
+- 回调同步跑在 `Run` 的调用方 goroutine 上，必须快速返回；引擎不写 auth 表，认证数据由 `WithAuthStore` 注入后经 `e.AuthStore()` 取用。
+- 失败不改流程状态、不发事件、不写审计，只通过返回值体现。
+
+```go
+authID := lookupAuthID(ctx, vars["name"]) // 登录后先查 auth.id
+instID, err := e.Run(tpl, func(in map[string]any) (string, []any, error) {
+    v := in["vars"].(map[string]any)
+    now := time.Now().UTC()
+    return `INSERT INTO biz (id, auth_id, instance_id, name, creTime, upTime, dlvTime)
+            VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+        []any{id.New(), authID, in["instanceId"], v["name"], now, now, nil}, nil // dlvTime 未投递为 null
+}, vars)
+```
+
+文件存储（`internal/repository.FileStore`）下，`bizs/<id>.json` 一次一行；切 PostgreSQL 时只需把 `WithBizStore` 换成 `internal/repository.SQLStore`，回调形状不变。
+
+REST 侧规则直接写在 `cmd/restapi/handlers.go` 的 `createInstance` 里，每次创建写一条 `bizs/<uuid>.json`：
+
+- `name`：暂用 `inst-<序号>`，进程内原子自增，启动按已落库实例数续号，失败不回退、允许跳号；
+- `auth_id`：**按用户名真实查询** auth 存储——`SELECT id FROM auth WHERE name = $1`，语句在文件存储与 PostgreSQL 上通用；
+- 不写 `template_id`（业务表只留与实例、用户相关的字段）；`creTime/upTime` 用当前 UTC 时间，`dlvTime` 为 `null`。
+
+当前登录用户暂**硬编码为 `admin`**（`currentAuthName`）。真实业务改成解析 JWT 即可，后面的查询与落库逻辑不变：
+
+```go
+// 1) 从 Authorization: Bearer <jwt> 解析用户名（验签用你自己的 JWT 库）
+func currentUser(r *http.Request) (string, error) {
+    token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+    claims, err := verifyJWT(token, jwtKey) // 返回 map[string]any
+    if err != nil {
+        return "", err
+    }
+    name, _ := claims["name"].(string)
+    if name == "" {
+        return "", errors.New("token missing name claim")
+    }
+    return name, nil
+}
+
+// 2) createInstance 里把硬编码换成解析结果，其余不动
+name, err := currentUser(r)
+if err != nil { writeJSON(w, nil, err); return }
+authID, err := resolveAuthID(r.Context(), e.AuthStore(), name)
+```
+
+auth 存储需先有该用户记录：文件存储由 `SeedAdminAuth()` 写入 `admin`，真实用户按同样结构（`auths/<id>.json`，字段 `id/name/creTime/upTime/dlvTime`）落盘或入库。查不到用户时创建实例会直接报 `auth user "xxx" not found`，不会写脏的 `auth_id`。
 
 ### 进度事件（中途可观察）
 
@@ -135,7 +194,8 @@ go test ./...
 
 各入口单测覆盖：
 
-- `cmd/restapi`：REST 实例/模板列表/详情/404、缺失 templateId、控制路由（resume/pause/terminate）、鉴权拒绝、CORS 预检；WS 全量广播、实例/类型过滤、断线补发、鉴权拒绝。
+- `cmd/restapi`：三套协议并存——HTTP（REST）、WebSocket（`/ws/events`）、CLI（`/cli`，`Upgrade: cli/v1`）；CLI 协议帧编解码在 `cmd/restapi/proto.go`，握手与循环在 `cmd/restapi/cli.go`，业务逻辑与 REST 共用同一 mux；`cmd/cli` 按 cli/v1 直连，**不做 HTTP 回退**（代理剥离 Upgrade 时 CLI 不可用，需改用 `curl` 调 REST）
+- `cmd/restapi`：REST 实例/模板列表/详情（列表按 biz 记录补齐 `name`，约定的全局唯一业务名）/404、缺失 templateId、控制路由（resume/pause/terminate）、鉴权拒绝、CORS 预检；WS 全量广播、实例/类型过滤、断线补发、鉴权拒绝。
 - `cmd/cli`：HTTP 客户端各方法解码、控制动作、HTTP 错误、终态轮询（httptest mock 服务端）。
 - `cmd/wss`：内置调试页返回。
 - `internal/engine`：成功路径、依赖跳过、挂起恢复、终止、动作超时、节点超时、Stage 超时、Step 超时、Stage 挂起、Stage 恢复子树、跨节点输出、进度事件（NodeRunning / ActStarted / ActSucceeded 顺序）。
@@ -155,7 +215,7 @@ go run ./cmd/restapi -addr :8080 -config ./config
   - 控制面：`POST /api/v1/instances/{id}/resume`、`/pause`（body `{"nodeId":"..."}`，省略即实例根，传 Stage/Step/Task 则作用于该节点及全部后代）、`/terminate`（body `{"reason":"..."}`）。
 - WS 推送面：`GET /ws/events?instance=<ID>&node=<ID>&type=<Type[,Type]>&since=<RFC3339>`。
 
-### CLI 客户端（REST 轮询）
+### CLI 客户端（cli/v1 协议）
 
 ```
 go run ./cmd/cli --server http://127.0.0.1:8080 templates ls
@@ -168,6 +228,8 @@ go run ./cmd/cli terminate <id> [--reason ...]
 
 CLI 不装配引擎，经 REST 拉取实例详情；默认 1s 间隔轮询、增量打印节点进度，到终态输出详情树。
 
+cli 采用 CLI 专用协议（`Upgrade: cli/v1`）：先 HTTP 升级，再按「长度前缀 + 类型 + JSON」一问一答，服务端复用 REST 的同一套 mux/handler。它**不做 HTTP 回退**——代理剥离 Upgrade、或服务端版本不符时直接报错退出；此时可临时用 `curl` 调 REST。协议细节与风险见 `cmd/restapi/README.md`。
+
 ### WSS 页面客户端（WebSocket 交互）
 
 ```
@@ -176,14 +238,16 @@ go run ./cmd/wss -addr :8081
 
 浏览器打开 `http://localhost:8081/`，页面作为 WS 客户端连接 restapi `:8080` 的 `/ws/events`，实时展示时间、主机、节点、动作与载荷；也可在页面填模板 ID，经 REST 在服务端创建实例。CLI / WSS 均为客户端，须先启动 restapi。
 
+页面底部的进行中实例 tab 显示 **biz.name**（业务名，约定全局唯一），取不到时回退实例 ID，完整 ID 挂在 `title` 悬浮提示。名称由页面按 tab 实时调用 `GET /api/v1/instances/{id}/name` 反查（客户端侧缓存，仅本次会话），实例视图与引擎都不持有该字段，保持状态机对业务字段零依赖。
+
 ## 落地状态
 
 ### 已落地
 
 - parser：yaml.v3 解析 + 层级/必填/依赖校验。
 - executor：执行器注册表（注册/按名取/注销）。
-- repository：内存实现 + 文件仓储（实例/节点/动作/模板落盘 JSON，审计事件落 JSONL，启动回填）。
-- engine：实例创建（UUID v4 标识）、节点/动作编排、挂起/恢复/终止、事件发布、Record→View 投影、断点续跑 `Recover`、配置目录模板导入、按模板 ID 拉起实例、模板列表/详情查询。
+- repository：内存实现 + 文件仓储（实例/节点/动作/模板落盘 JSON，审计事件一条一个 JSON 文件、`events/` 平铺，启动回填）；业务/认证数据提供 `FileStore`（`bizs/`、`auths/` 一行一 JSON，auth 含 admin 种子）与 `SQLStore`（原生 SQL）两种实现。
+- engine：实例创建（UUID v4 标识）、节点/动作编排、挂起/恢复/终止、事件发布、Record→View 投影、断点续跑 `Recover`、配置目录模板导入、按模板 ID 拉起实例、模板列表/详情查询、派发前业务落库 `BizSaveFunc`。
 - eventbus：非阻塞扇出、慢订阅丢弃计数；audit：适配层转发仓储，审计事件落 JSONL，按实例/操作人/时间过滤查询。
 - util/id：零依赖 UUID v4 生成；util/ext：实例/节点异步生命周期上下文。
 

@@ -1,15 +1,60 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"go-wrkflow/app/vipex.cc/wkf/v1"
 	"go-wrkflow/internal/engine"
+	"go-wrkflow/util/id"
 )
+
+// currentAuthName 当前登录用户名：暂时硬编码 admin。
+// 接入真实登录后改为从 JWT 里取（见 README「REST 侧业务规则与 auth_id」），
+// 其余逻辑不用改：仍是「按用户名查 auth.id，再写进 biz.auth_id」。
+const currentAuthName = "admin"
+
+// bizInsertSQL REST 侧业务落库语句；文件存储与 PostgreSQL 共用同一份 SQL。
+const bizInsertSQL = `INSERT INTO biz (id, auth_id, instance_id, name, creTime, upTime, dlvTime)
+        VALUES ($1, $2, $3, $4, $5, $6, $7)`
+
+// bizSeq 实例名序号（inst-<n>）：启动时按已落库实例数续接，失败不回退、允许跳号。
+var bizSeq atomic.Int64
+
+// resolveAuthID 按用户名查 auth 存储拿 auth_id；SQL 与文件存储通用。
+func resolveAuthID(ctx context.Context, store v1.AuthStore, name string) (string, error) {
+	if store == nil {
+		return "", errors.New("auth store is not configured")
+	}
+	res, err := store.Run(ctx, "SELECT id FROM auth WHERE name = $1", name)
+	if err != nil {
+		return "", fmt.Errorf("query auth by name %q: %w", name, err)
+	}
+	if len(res.Rows) == 0 {
+		return "", fmt.Errorf("auth user %q not found", name)
+	}
+	authID, _ := res.Rows[0]["id"].(string)
+	if authID == "" {
+		return "", fmt.Errorf("auth user %q has empty id", name)
+	}
+	return authID, nil
+}
+
+// instanceTotal 取当前实例总数，用于重启后实例名序号续接。
+func instanceTotal(e *engine.Engine) int64 {
+	page, err := e.ListInstances(v1.PageQuery{Page: 1, Size: 1})
+	if err != nil {
+		return 0
+	}
+	return int64(page.Total)
+}
 
 // Authenticator 请求鉴权钩子；nil 表示放行。生产环境可注入 token / 凭证校验。
 type Authenticator func(r *http.Request) error
@@ -57,7 +102,20 @@ func createInstance(e *engine.Engine) http.HandlerFunc {
 			writeJSON(w, nil, errors.New("templateId is required"))
 			return
 		}
-		instID, err := e.RunByTemplateID(v1.TemplateID(req.TemplateID), req.Vars)
+		// 当前登录用户 → auth_id；真实业务这里换成 JWT 解析出的用户名。
+		authID, err := resolveAuthID(r.Context(), e.AuthStore(), currentAuthName)
+		if err != nil {
+			writeJSON(w, nil, err)
+			return
+		}
+		// REST 侧规则：name 暂用 inst-<序号>，其余字段取请求与当前时间。
+		save := func(in map[string]any) (string, []any, error) {
+			instID, _ := in["instanceId"].(string)
+			now := time.Now().UTC()
+			name := fmt.Sprintf("inst-%d", bizSeq.Add(1))
+			return bizInsertSQL, []any{id.New(), authID, instID, name, now, now, nil}, nil
+		}
+		instID, err := e.RunByTemplateID(v1.TemplateID(req.TemplateID), save, req.Vars)
 		if err != nil {
 			writeJSON(w, nil, err)
 			return
@@ -87,6 +145,28 @@ func listInstances(e *engine.Engine) http.HandlerFunc {
 		size, _ := strconv.Atoi(r.URL.Query().Get("size"))
 		res, err := e.ListInstances(v1.PageQuery{Page: page, Size: size})
 		writeJSON(w, res, err)
+	}
+}
+
+// instanceName 用实例 ID 反查业务名：GET /api/v1/instances/{id}/name。
+// 名称只存在于 biz 记录，View 投影不携带该字段，真正做到状态机对业务字段零侵入；
+// 查不到（无 biz 记录）时返回 200 与空字符串，由调用方自行回退显示。
+func instanceName(e *engine.Engine) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		name := ""
+		store := e.BizStore()
+		if store != nil && id != "" {
+			res, err := store.Run(r.Context(), `SELECT name FROM biz WHERE instance_id = $1`, id)
+			if err != nil {
+				writeJSON(w, nil, err)
+				return
+			}
+			if len(res.Rows) > 0 {
+				name, _ = res.Rows[0]["name"].(string)
+			}
+		}
+		writeJSON(w, map[string]string{"instanceId": id, "name": name}, nil)
 	}
 }
 

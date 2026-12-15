@@ -1,6 +1,16 @@
-# cli REST 客户端
+# cli 客户端（cli/v1 协议）
 
-纯命令行客户端，不装配引擎、总线或仓储；经 HTTP 调用 restapi 服务端，代替 curl / 浏览器完成查询、创建与控制操作。
+纯命令行客户端，不装配引擎、总线或仓储；与 restapi 建立一条 **CLI 专用协议**连接（`Upgrade: cli/v1`），按一问一答串行收发，代替 curl / 浏览器完成查询、创建与控制操作。
+
+## 传输协议
+
+- 连接前先做 HTTP/1.1 升级：`GET /cli` + `Connection: Upgrade` + `Upgrade: cli/v1`；
+- 升级后双方以「4 字节大端长度 + 1 字节类型 + JSON 载荷」分帧，类型为 `REQ/RES/PING/PONG/ERROR/CLOSE`；
+- 同一时刻只有一个在途请求（一问一答）：`run` 的轮询也在这条连接上串行发送多个请求；
+- 服务端只接受 `/api/` 路径，业务逻辑与 REST 完全相同（同一套 mux/handler）；
+- **不做 HTTP 回退**：升级失败（版本不符、缺少 Upgrade 头、被代理剥离）直接报错退出，错误信息带 `server must speak cli/v1, no HTTP fallback`。
+
+> 需要临时排查且不想用 CLI 时，仍可直接用 `curl` 调 REST 接口（服务端两套协议并存）。
 
 ## 全局参数
 

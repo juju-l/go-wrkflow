@@ -1,24 +1,30 @@
 package main
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"time"
 
 	"go-wrkflow/app/vipex.cc/wkf/v1"
 )
 
-// Client 纯 HTTP 客户端：只经 REST 与 restapi 服务端交互，不持有引擎或总线。
+// Client CLI 协议客户端：与 restapi 建立一条 cli/v1 连接，按一问一答串行收发，
+// 不持有引擎或总线。连接懒建立，首次请求时拨号升级。
 type Client struct {
 	baseURL string
-	hc      *http.Client
+	conn    *cliConn
 }
 
 func NewClient(baseURL string) *Client {
-	return &Client{baseURL: baseURL, hc: &http.Client{Timeout: 10 * time.Second}}
+	return &Client{baseURL: baseURL}
+}
+
+// Close 主动关闭协议连接；进程退出的常规场景可省略。
+func (c *Client) Close() {
+	if c.conn != nil {
+		c.conn.Close()
+		c.conn = nil
+	}
 }
 
 // terminalSet 视为终态、停止轮询的实例状态集合。Suspended 等待人工 Resume，也算本轮终止。
@@ -30,47 +36,17 @@ var terminalSet = map[v1.InstanceStatus]bool{
 }
 
 func (c *Client) do(method, path string, body any, out any) error {
-	var reader io.Reader
-	if body != nil {
-		b, err := json.Marshal(body)
+	if c.conn == nil {
+		conn, err := dialCLI(c.baseURL)
 		if err != nil {
 			return err
 		}
-		reader = io.NopCloser(bytes.NewReader(b))
+		c.conn = conn
 	}
-
-	req, err := http.NewRequest(method, c.baseURL+path, reader)
-	if err != nil {
+	if err := c.conn.do(method, path, body, out); err != nil {
+		// 连接已不可用：丢掉句柄，避免后续请求复用一个半死连接。
+		c.conn = nil
 		return err
-	}
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-
-	resp, err := c.hc.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-
-	data, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return err
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		var perr struct {
-			Error string `json:"error"`
-		}
-		_ = json.Unmarshal(data, &perr)
-		if perr.Error == "" {
-			perr.Error = string(data)
-		}
-		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, perr.Error)
-	}
-	if out != nil && len(data) > 0 {
-		if err := json.Unmarshal(data, out); err != nil {
-			return err
-		}
 	}
 	return nil
 }

@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -26,6 +27,9 @@ import (
 // defaultInstanceTimeout 实例级总超时兜底；可通过 WithInstanceTimeout 覆盖。
 const defaultInstanceTimeout = 72 * time.Hour
 
+// defaultBizSaveTimeout 派发前业务落库的超时；可通过 WithBizSaveTimeout 覆盖。
+const defaultBizSaveTimeout = 10 * time.Second
+
 // Engine 核心调度器：装配解析、注册、仓储、事件、审计、日志与运行时态
 type Engine struct {
 	parser   *parser.Parser
@@ -38,9 +42,11 @@ type Engine struct {
 	host     string
 
 	instanceTimeout time.Duration
+	bizStore        v1.BizStore
+	authStore       v1.AuthStore
+	bizSaveTimeout  time.Duration
 
-	mu       sync.Mutex
-	eventSeq int
+	mu sync.Mutex
 }
 
 var _ v1.Engine = (*Engine)(nil)
@@ -57,6 +63,21 @@ func WithInstanceTimeout(d time.Duration) Option {
 	return func(e *Engine) { e.instanceTimeout = d }
 }
 
+// WithBizStore 注入业务数据入口：Run/RunByTemplateID 的 BizSaveFunc 由它执行。
+func WithBizStore(s v1.BizStore) Option { return func(e *Engine) { e.bizStore = s } }
+
+// WithAuthStore 注入认证数据入口，供上层经 AuthStore() 取用；引擎自身不写入。
+func WithAuthStore(s v1.AuthStore) Option { return func(e *Engine) { e.authStore = s } }
+
+// WithBizSaveTimeout 调整派发前业务落库的超时，默认 10s。
+func WithBizSaveTimeout(d time.Duration) Option {
+	return func(e *Engine) {
+		if d > 0 {
+			e.bizSaveTimeout = d
+		}
+	}
+}
+
 func New(opts ...Option) *Engine {
 	e := &Engine{
 		parser:          parser.New(),
@@ -68,6 +89,7 @@ func New(opts ...Option) *Engine {
 		runtime:         runtime.NewStore(),
 		host:            defaultHost(),
 		instanceTimeout: defaultInstanceTimeout,
+		bizSaveTimeout:  defaultBizSaveTimeout,
 	}
 	for _, o := range opts {
 		o(e)
@@ -88,13 +110,20 @@ func (e *Engine) ParseTemplate(reader io.Reader) (*v1.FlowTpl, error) {
 	return tpl, nil
 }
 
-func (e *Engine) Run(tpl *v1.FlowTpl, vars map[string]any) (v1.InstanceID, error) {
+func (e *Engine) Run(tpl *v1.FlowTpl, save v1.BizSaveFunc, vars map[string]any) (v1.InstanceID, error) {
 	if tpl == nil {
 		return "", errors.New("template is nil")
 	}
+	instID := e.nextInstID()
+	// 业务落库前置于实例建档：失败时不留下 Running 实例，避免恢复流程捡到脏态。
+	if save != nil {
+		if err := e.saveBiz(instID, save, vars); err != nil {
+			return "", err
+		}
+	}
 	now := time.Now()
 	inst := &v1.InstanceRecord{
-		ID:              e.nextInstID(),
+		ID:              instID,
 		APIVersion:      tpl.APIVersion,
 		TemplateID:      v1.TemplateID(tpl.Metadata.ID),
 		TemplateVersion: tpl.Metadata.Version,
@@ -483,8 +512,47 @@ func (e *Engine) loadTemplateRecord(id v1.TemplateID) (*v1.TemplateRecord, error
 	return latest, nil
 }
 
+// saveBiz 调用调用方回调产出 SQL 并执行一次，in 固定为 vars + instanceId。
+func (e *Engine) saveBiz(instID v1.InstanceID, save v1.BizSaveFunc, vars map[string]any) error {
+	if e.bizStore == nil {
+		return errors.New("biz store is not configured, cannot save business record")
+	}
+	in := map[string]any{
+		"vars":       copyVars(vars),
+		"instanceId": string(instID),
+	}
+	query, args, err := save(in)
+	if err != nil {
+		return fmt.Errorf("build biz sql: %w", err)
+	}
+	if strings.TrimSpace(query) == "" {
+		return errors.New("biz sql is empty")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), e.bizSaveTimeout)
+	defer cancel()
+	if _, err := e.bizStore.Run(ctx, query, args...); err != nil {
+		return fmt.Errorf("save biz record: %w", err)
+	}
+	return nil
+}
+
+// copyVars 浅拷贝入参，避免回调改动影响实例 Vars。
+func copyVars(vars map[string]any) map[string]any {
+	out := make(map[string]any, len(vars))
+	for k, v := range vars {
+		out[k] = v
+	}
+	return out
+}
+
+// AuthStore 返回注入的认证数据入口，未注入时为 nil。
+func (e *Engine) AuthStore() v1.AuthStore { return e.authStore }
+
+// BizStore 返回业务存储；仅用于调用方（如 REST 展示层）旁路读取业务字段，引擎不使用。
+func (e *Engine) BizStore() v1.BizStore { return e.bizStore }
+
 // RunByTemplateID 按已入库模板 ID 取模板并拉起实例。
-func (e *Engine) RunByTemplateID(tplID v1.TemplateID, vars map[string]any) (v1.InstanceID, error) {
+func (e *Engine) RunByTemplateID(tplID v1.TemplateID, save v1.BizSaveFunc, vars map[string]any) (v1.InstanceID, error) {
 	rec, err := e.loadTemplateRecord(tplID)
 	if err != nil {
 		return "", err
@@ -494,7 +562,7 @@ func (e *Engine) RunByTemplateID(tplID v1.TemplateID, vars map[string]any) (v1.I
 		return "", err
 	}
 	tpl.Content = rec.Content
-	return e.Run(tpl, vars)
+	return e.Run(tpl, save, vars)
 }
 
 // ListTemplates 列出全部已入库模板的对外视图。

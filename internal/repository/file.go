@@ -1,15 +1,15 @@
 package repository
 
 import (
-	"bufio"
-	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 
 	"go-wrkflow/app/vipex.cc/wkf/v1"
+	"go-wrkflow/util/id"
 )
 
 // FileRepository 基于本地 JSON 文件的持久化仓储：记录先写内存（复用 MemoryRepository 的过滤/分页），
@@ -95,8 +95,20 @@ func (r *FileRepository) SaveContext(id v1.InstanceID, vars map[string]any) erro
 	return r.writeInstance(inst)
 }
 
-// SaveEvent 追加事件到内存，并按实例分文件追加写 JSONL。
+// SaveEvent 写入内存，并按 events/<实例ID>/<事件ID>.json 落盘一条记录一个文件。
 func (r *FileRepository) SaveEvent(evt *v1.Event) error {
+	if evt == nil {
+		return r.MemoryRepository.SaveEvent(evt)
+	}
+	if err := checkEventInstance(evt); err != nil {
+		return err
+	}
+	if err := checkEventInstance(evt); err != nil {
+		return err
+	}
+	if evt.ID == "" {
+		evt.ID = id.New()
+	}
 	if err := r.MemoryRepository.SaveEvent(evt); err != nil {
 		return err
 	}
@@ -105,59 +117,69 @@ func (r *FileRepository) SaveEvent(evt *v1.Event) error {
 	return r.writeEvent(evt)
 }
 
-// writeEvent 将单条事件序列化为一行 JSON 追加到对应实例的 JSONL 文件。
+// writeEvent 将单条事件写为 events/<事件ID>.json，一条记录一个文件（不再按实例分目录）。
+// 事件 ID 为空时补一个 UUID；写入走临时文件 + rename，保证单条记录原子可见。
 func (r *FileRepository) writeEvent(evt *v1.Event) error {
+	if err := checkEventInstance(evt); err != nil {
+		return err
+	}
+	if evt.ID == "" {
+		evt.ID = id.New()
+	}
 	data, err := json.Marshal(evt)
 	if err != nil {
 		return err
 	}
-	name := safeName(string(evt.InstanceID))
-	if name == "" {
-		name = "_system"
-	}
-	f, err := os.OpenFile(filepath.Join(r.dir, "events", name+".jsonl"),
-		os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-	if err != nil {
+	dir := filepath.Join(r.dir, "events")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	defer f.Close()
-	_, err = f.Write(append(data, '\n'))
-	return err
+	final := filepath.Join(dir, safeName(evt.ID)+".json")
+	tmp := final + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, final)
 }
 
-// loadEvents 启动时扫描事件目录，逐行回填内存；查询复用内存过滤结果。
+// loadEvents 启动时扫描事件目录回填内存：events/<事件ID>.json，一条一个文件。
+// 非 *.json 文件与子目录一律忽略；单个文件解析失败时跳过而不阻断启动
+// （审计历史不参与状态恢复）。
 func (r *FileRepository) loadEvents() error {
-	entries, err := os.ReadDir(filepath.Join(r.dir, "events"))
+	root := filepath.Join(r.dir, "events")
+	entries, err := os.ReadDir(root)
 	if err != nil {
 		return err
 	}
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".jsonl") {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
 			continue
 		}
-		data, err := os.ReadFile(filepath.Join(r.dir, "events", e.Name()))
-		if err != nil {
-			return err
-		}
-		scanner := bufio.NewScanner(bytes.NewReader(data))
-		for scanner.Scan() {
-			line := bytes.TrimSpace(scanner.Bytes())
-			if len(line) == 0 {
-				continue
-			}
-			var evt v1.Event
-			if err := json.Unmarshal(line, &evt); err != nil {
-				return err
-			}
-			if err := r.MemoryRepository.SaveEvent(&evt); err != nil {
-				return err
-			}
-		}
-		if err := scanner.Err(); err != nil {
-			return err
-		}
+		r.loadEventFile(filepath.Join(root, e.Name()))
 	}
 	return nil
+}
+
+// checkEventInstance 拒绝没有所属实例的事件：审计记录必须能归属到实例，
+// 因此在写内存与落盘之前就报错。
+func checkEventInstance(evt *v1.Event) error {
+	if evt.InstanceID == "" {
+		return errors.New("event instance id is required")
+	}
+	return nil
+}
+
+// loadEventFile 反序列化单个事件文件；损坏文件跳过。
+func (r *FileRepository) loadEventFile(path string) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	var evt v1.Event
+	if err := json.Unmarshal(data, &evt); err != nil {
+		return
+	}
+	_ = r.MemoryRepository.SaveEvent(&evt)
 }
 
 // writeTemplate 序列化模板到文件；文件名由三键安全化生成。

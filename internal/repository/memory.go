@@ -237,10 +237,13 @@ func (m *MemoryRepository) SaveContext(id v1.InstanceID, vars map[string]any) er
 	return nil
 }
 
-// SaveEvent 追加一条审计事件；nil 事件返回错误。
+// SaveEvent 追加一条审计事件；nil 事件或缺少实例 ID 返回错误。
 func (m *MemoryRepository) SaveEvent(evt *v1.Event) error {
 	if evt == nil {
 		return errors.New("event is nil")
+	}
+	if evt.InstanceID == "" {
+		return errors.New("event instance id is required")
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()

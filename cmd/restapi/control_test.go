@@ -101,7 +101,7 @@ func postJSON(t *testing.T, mux http.Handler, path, body string) int {
 
 func startSlow(t *testing.T, e *engine.Engine, tpl *v1.FlowTpl, started chan struct{}) v1.InstanceID {
 	t.Helper()
-	id, err := e.Run(tpl, nil)
+	id, err := e.Run(tpl, nil, nil)
 	if err != nil {
 		t.Fatalf("run: %v", err)
 	}

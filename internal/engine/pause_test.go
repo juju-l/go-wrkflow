@@ -79,7 +79,7 @@ func TestPauseScope_TaskBlocksDescendants(t *testing.T) {
 	e.registry.Register(be)
 	e.registry.Register(ce)
 
-	instID, err := e.Run(parseTpl(t, e, pauseTpl), nil)
+	instID, err := e.Run(parseTpl(t, e, pauseTpl), nil, nil)
 	if err != nil {
 		t.Fatalf("run failed: %v", err)
 	}
@@ -124,7 +124,7 @@ func TestPauseScope_InstanceStopsAll(t *testing.T) {
 	e.registry.Register(be)
 	e.registry.Register(ce)
 
-	instID, _ := e.Run(parseTpl(t, e, pauseTpl), nil)
+	instID, _ := e.Run(parseTpl(t, e, pauseTpl), nil, nil)
 	<-be.started
 
 	if err := e.Pause(instID, ""); err != nil {
@@ -158,7 +158,7 @@ func TestPauseScope_StagePausesSubtree(t *testing.T) {
 	e.registry.Register(be)
 	e.registry.Register(ce)
 
-	instID, _ := e.Run(parseTpl(t, e, pauseTpl), nil)
+	instID, _ := e.Run(parseTpl(t, e, pauseTpl), nil, nil)
 	<-be.started
 
 	if err := e.Pause(instID, "s1"); err != nil {
@@ -198,7 +198,7 @@ func TestResumeSuspendNode_RollbackOnFailure(t *testing.T) {
 	e := New()
 	e.registry.Register(&fakeExec{name: "validate", runErr: v1.ErrNotFound})
 
-	instID, _ := e.Run(parseTpl(t, e, suspendTpl), nil)
+	instID, _ := e.Run(parseTpl(t, e, suspendTpl), nil, nil)
 	wait(t, e, instID)
 
 	if err := e.Resume(instID, "t1"); err != nil {

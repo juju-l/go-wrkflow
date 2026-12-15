@@ -14,7 +14,7 @@ go get gorm.io/datatypes
 
 ## 2. 建表 SQL（PostgreSQL）
 
-记录分层为 `模板 / 实例 / 节点 / 动作` 四张表；`map[string]any` 与 `Output` 用 `jsonb` 存储。
+记录分层为 `模板 / 实例 / 节点 / 动作 / 事件` 五张表（前四张承载最新态，`wkf_events` 承载审计时间线）；`map[string]any` 与 `Output` 用 `jsonb` 存储。
 
 ```sql
 -- 模板：三键 (id, version, description) 唯一
@@ -703,10 +703,21 @@ if err != nil {
 ### 已落地决策
 
 - **路线 B**：事件纳入 `Repository`，契约新增 `SaveEvent / QueryEvents`；`internal/audit` 作为适配层转发仓储，`AuditLogger` 接口保持不变。
-- **file 后端**：`data/events/<instanceId>.jsonl`，按实例分文件、追加写 JSONL（一行一事件）；启动时扫描 `events` 目录回填内存，查询复用内存过滤结果。
+- **file 后端**：`data/events/<eventId>.json`，**一条事件一个文件**，平铺在 `events/` 下，文件名即事件 ID（`id.New()` 生成的 UUID），写入走临时文件 + `rename` 保证单条原子可见；启动时只扫描 `events` 根目录的 `*.json` 回填内存，查询复用内存过滤结果；子目录与非 `*.json` 文件一律忽略（不再兼容旧格式）。事件的 `instanceId` 为空时 `SaveEvent` 直接返回 `event instance id is required`，既不入内存也不落盘（审计记录必须能归属到实例，否则直接拒绝）。
 - **同步写**：`Record` 内直接落盘，无异步缓冲与批量刷写。
 - **不清理**：当前不做过期归档或删除，事件长期保留。
+- **容错**：加载时单个事件文件解析失败会被跳过，不再因为一行坏 JSON 导致整个仓储初始化失败。
 - **不做快照**：不落整树历史版本，不提供 `LoadSnapshot` 一类的恢复读取方法。
+
+### 事件排序的已知限制
+
+`QueryEvents` 仅按 `Timestamp` 升序排序，**没有稳定的次级排序键**：
+
+- 同一毫秒/微秒内产生的多条事件（例如一个 Task 完成后连带触发的 Stage 汇总、后继派发）时间戳可能相同，返回顺序在内存切片与文件加载之间不保证一致；
+- 文件布局为"一条一个文件"且平铺，落盘顺序不再天然保留（JSONL 追加顺序即写入顺序），只能依赖时间戳；
+- 事件 ID 为 UUID v4，不含时间信息，不能作为排序依据。
+
+当前处理：接受该限制，调用方如需严格的同刻顺序，可在 `Payload` 中自行写入业务序号后按该字段二次排序。后续若需要强顺序，建议给 `wkf_events` 增加自增 `seq` 列（SQL 后端）或在 `Event` 结构上补一个单调序号字段。
 
 ### 留存边界（不做快照的固有损失）
 
@@ -748,3 +759,30 @@ bizStore := repository.NewSQLStore(db)
 - 建议业务数据放独立 schema（如 `biz`）并单独授权，避免动作访问到本文档第 2 节列出的引擎表。
 - 单次调用为单语句原子；多语句事务封装为数据库函数后一次调用。
 - 不做行数限制与隐式截断，分页由调用方在 SQL 中自带 `LIMIT/OFFSET` 与 `ORDER BY`。
+
+## 7. 文件存储实现（FileStore：bizs / auths）
+
+尚未接数据库时用文件实现，一个 `FileStore` 同时满足 `v1.BizStore` 与 `v1.AuthStore`：
+
+```go
+store, _ := repository.NewFileStore(dataDir) // 确保 <data>/bizs、<data>/auths 存在
+if id, created, _ := store.SeedAdminAuth(); created {
+    log.Println("seeded admin auth:", id)
+}
+eng := engine.New(engine.WithBizStore(store), engine.WithAuthStore(store))
+```
+
+目录与文件约定：
+
+| 表 | 目录 | 文件名 | 支持的操作 |
+| --- | --- | --- | --- |
+| `biz` / `bizs` | `<data>/bizs` | `<id>.json` | 仅 `INSERT`（一条语句一个文件，按 `id` 覆盖写） |
+| `auth` / `auths` | `<data>/auths` | `<id>.json` | 等值查询：`SELECT id FROM auth WHERE name = $1`；写入返回 `v1.ErrNotImplemented` |
+
+- 只解析 `INSERT INTO <tbl> (cols) VALUES ($1,$2,...)` 与 `SELECT <cols|*> FROM <tbl> [WHERE c1 = $1 AND c2 = 'x']`；取值支持 `$n`、`NULL`、布尔、单引号字符串（`''` 转义）、数字；
+- 查询逐条读 JSON 过滤，列按 SQL 顺序投影（`*` 按字典序），查不到返回空结果而非错误；`WHERE` 只支持 `=` 与 `AND`，其余操作符报错；
+- 不支持 `UPDATE/DELETE/JOIN/聚合/now()`，遇到即报错；时间由回调通过 `args` 传入（UTC RFC3339 序列化）；
+- 文件按 SQL 列顺序序列化，写入走「临时文件 + rename」原子替换，进程内加锁；
+- `SeedAdminAuth` 幂等：`auths` 下已存在 `name=admin` 的记录就跳过，内容为 `id/name/creTime/upTime/dlvTime(null)`，文件名即 `id`。
+
+切 PostgreSQL 时把 `WithBizStore` / `WithAuthStore` 换成 `SQLStore` 实例即可，`BizSaveFunc` 与调用方代码不改。

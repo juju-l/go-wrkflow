@@ -98,4 +98,5 @@ var (
 	ErrSuspended        = errors.New("node suspended, waiting for resume")
 	ErrNodeNotRunning   = errors.New("node is not running, cannot pause")
 	ErrTerminated       = errors.New("instance already terminated")
+	ErrNotImplemented   = errors.New("not implemented")
 )

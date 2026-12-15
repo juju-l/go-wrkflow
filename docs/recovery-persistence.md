@@ -17,7 +17,7 @@
 ├── instances/
 │   └── <safeID>.json
 └── events/
-    └── <safeInstanceID>.jsonl   # 审计事件，按实例分文件追加写，一行一事件
+    └── <eventID>.json           # 审计事件：一条一个文件，文件名即事件 ID（UUID v4）
 ```
 
 - **模板文件**：三键 `ID + Version + Description` 参与命名，文件名非法字符（非字母数字、`.`、`-`、`_`）替换为下划线（`safeName`）。
@@ -57,7 +57,7 @@
 1. 创建 `templates/`、`instances/`、`events/` 目录。
 2. `loadTemplates`：扫描模板目录 `.json`，反序列化为 `TemplateRecord` 并按三键回填内存。
 3. `loadInstances`：扫描实例目录 `.json`，反序列化为 `InstanceRecord` 并回填内存。
-4. `loadEvents`：扫描 `events/` 目录 `.jsonl`，逐行反序列化为 `Event` 回填内存，供重启后 WS 历史补发。
+4. `loadEvents`：只扫描 `events/` 根目录的 `*.json`，每个文件反序列化为一条 `Event` 回填内存；子目录与非 `*.json` 文件忽略；单个损坏文件跳过，不阻断启动。
 5. 任一文件反序列化失败即返回错误，中断仓储初始化。
 
 ## 6. Recover 恢复流程
@@ -148,7 +148,7 @@ flowchart TD
 | 无并发写保护 | 多实例并发落盘无文件锁，直接写覆盖目标文件 | 极端并发下存在覆盖/损坏风险 |
 | 无快照与临时替换 | 非"写临时文件再 rename"，写过程中断可能留下半截文件 | 文件损坏后该实例记录不可读 |
 | 规模受限 | 单实例单文件，目录实例/模板数量增大后查询、备份成本上升 | 适合原型与小流量，生产应换 DB/Redis |
-| 审计历史已落 JSONL | 审计事件按实例分文件追加写 `events/<实例ID>.jsonl`，启动回填内存，重启后 WS 历史可补发 | 总线实时推送仍在内存，慢订阅丢弃的事件不可追回 |
+| 审计历史已落 JSONL | 审计事件一条一个文件 `events/<事件ID>.json`，启动回填内存，重启后 WS 历史可补发 | 总线实时推送仍在内存，慢订阅丢弃的事件不可追回 |
 | 三键版本耦合 | 恢复严格按 ID+Version+Description 匹配；模板被覆盖/删除会导致对应中断实例无法恢复 | 模板治理需保留历史版本 |
 | 重启后唤醒需重建运行态 | 重启后 `Recover` 对 `Suspended` / `isPause` 实例保持等待，跳过不续跑；`Resume` 时若无内存运行态则重建并从断点续跑 | 唤醒延迟取决于人工 `Resume`，非缺陷 |
 

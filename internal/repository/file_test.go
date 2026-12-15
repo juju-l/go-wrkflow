@@ -1,6 +1,8 @@
 package repository
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -59,7 +61,7 @@ func TestFileRepositoryReload(t *testing.T) {
 	}
 }
 
-// TestFileRepositoryEventsReload 模拟重启：事件按实例分文件追加写 JSONL，
+// TestFileRepositoryEventsReload 模拟重启：事件按实例分目录、一条一个 JSON 文件，
 // 重建仓储后历史事件应能从文件读回并按条件过滤。
 func TestFileRepositoryEventsReload(t *testing.T) {
 	dir := t.TempDir()
@@ -79,7 +81,15 @@ func TestFileRepositoryEventsReload(t *testing.T) {
 		}
 	}
 
-	// 模拟重启：同目录重建仓储，事件从 JSONL 回填内存。
+	// 每条事件应落在 events/<事件ID>.json（平铺，不再按实例分目录）。
+	for _, evt := range events {
+		name := filepath.Join(dir, "events", evt.ID+".json")
+		if _, err := os.Stat(name); err != nil {
+			t.Fatalf("event file missing %s: %v", name, err)
+		}
+	}
+
+	// 模拟重启：同目录重建仓储，事件从文件回填内存。
 	reloaded, err := NewFile(dir)
 	if err != nil {
 		t.Fatalf("reload: %v", err)
@@ -96,5 +106,43 @@ func TestFileRepositoryEventsReload(t *testing.T) {
 	byOp, err := reloaded.QueryEvents(v1.AuditQuery{Operator: "bob"})
 	if err != nil || len(byOp) != 1 || byOp[0].InstanceID != "inst-2" {
 		t.Fatalf("operator filter mismatch: %+v, err=%v", byOp, err)
+	}
+}
+
+// TestFileRepositoryEventsIgnoreNonJSON 只加载 events/ 根目录下的 *.json：
+// 子目录、*.jsonl 等其它文件一律忽略；损坏的 JSON 文件跳过、不阻断启动。
+func TestFileRepositoryEventsIgnoreNonJSON(t *testing.T) {
+	dir := t.TempDir()
+	evtDir := filepath.Join(dir, "events")
+	if err := os.MkdirAll(evtDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(evtDir, "new-1.json"),
+		[]byte(`{"id":"new-1","type":"InstanceStarted","instanceId":"inst-8","timestamp":"2026-01-02T10:00:00Z"}`), 0o644); err != nil {
+		t.Fatalf("write new: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(evtDir, "broken.json"), []byte("{not json"), 0o644); err != nil {
+		t.Fatalf("write broken: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(evtDir, "old.jsonl"),
+		[]byte(`{"id":"old-1","instanceId":"inst-9"}`+"\n"), 0o644); err != nil {
+		t.Fatalf("write legacy: %v", err)
+	}
+	sub := filepath.Join(evtDir, "inst-9")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatalf("mkdir sub: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(sub, "nested.json"),
+		[]byte(`{"id":"nested","instanceId":"inst-9"}`), 0o644); err != nil {
+		t.Fatalf("write nested: %v", err)
+	}
+
+	repo, err := NewFile(dir)
+	if err != nil {
+		t.Fatalf("new file repo should tolerate broken event file: %v", err)
+	}
+	all, err := repo.QueryEvents(v1.AuditQuery{})
+	if err != nil || len(all) != 1 || all[0].ID != "new-1" {
+		t.Fatalf("events mismatch: %+v, err=%v", all, err)
 	}
 }

@@ -9,11 +9,12 @@ import (
 // Engine 工作流引擎顶层行为契约。
 type Engine interface {
 	ParseTemplate(reader io.Reader) (*FlowTpl, error)
-	Run(tpl *FlowTpl, vars map[string]any) (InstanceID, error)
+	// Run 拉起实例；save 非空时在派发前先执行一次业务落库（见 BizSaveFunc）。
+	Run(tpl *FlowTpl, save BizSaveFunc, vars map[string]any) (InstanceID, error)
 	// ImportTemplateDir 扫描目录下全部 .yml/.yaml 模板并入库；解析失败的文件跳过并记录。
 	ImportTemplateDir(dir string) error
 	// RunByTemplateID 按已入库模板 ID 取模板并拉起实例。
-	RunByTemplateID(tplID TemplateID, vars map[string]any) (InstanceID, error)
+	RunByTemplateID(tplID TemplateID, save BizSaveFunc, vars map[string]any) (InstanceID, error)
 	// Resume 恢复指定作用域：nodeID 为空表示实例根；
 	// 作用域内存在未唤醒的 isSuspend 节点时走唤醒路径，否则放行被暂停的子树。
 	Resume(instanceID InstanceID, nodeID NodeID) error

@@ -10,14 +10,15 @@
 
 ## 2. 触发与登记（Run 时序）
 
-`Engine.Run(tpl, vars)` 执行步骤：
+`Engine.Run(tpl, save, vars)` 执行步骤：
 
 1. 校验模板非空；`vars` 为实例入参变量表（nil 表示无外部变量）。
-2. 构造 `InstanceRecord`：ID 为 UUID v4（`util/id.New()`），状态 `Running`，变量取自 `vars`，记录创建时间。
-3. 按 **ID + Version + Description** 三键 `SaveTemplate`：把模板原始 YAML（`FlowTpl.Content`）随模板落盘，供重启恢复时解析回模板。
-4. `SaveInstance` 把 `Running` 实例落库。
-5. 构造实例根 `ext.AsynCtx`（`WithInstanceTimeout`，默认 72h），把入参变量灌入 `global`；`runtime.Put` 登记运行态：`InstanceState` 持有实例记录、模板引用、根 `Async` 与一个 `done` 通道。
-6. 启动后台 goroutine：`defer st.Close()` 关闭 `done`；终态（非 `Suspended`）释放实例超时定时器；逐 Stage 调度，全程透传根 `Async`，各节点派生子 `AsynCtx`。
+2. 生成实例 ID（UUID v4，`util/id.New()`）；`save` 非空时先调用回调拿 SQL 并执行一次业务落库（失败即返回，不建实例）。
+3. 构造 `InstanceRecord`：状态 `Running`，变量取自 `vars`，记录创建时间。
+4. 按 **ID + Version + Description** 三键 `SaveTemplate`：把模板原始 YAML（`FlowTpl.Content`）随模板落盘，供重启恢复时解析回模板。
+5. `SaveInstance` 把 `Running` 实例落库。
+6. 构造实例根 `ext.AsynCtx`（`WithInstanceTimeout`，默认 72h），把入参变量灌入 `global`；`runtime.Put` 登记运行态：`InstanceState` 持有实例记录、模板引用、根 `Async` 与一个 `done` 通道。
+7. 启动后台 goroutine：`defer st.Close()` 关闭 `done`；终态（非 `Suspended`）释放实例超时定时器；逐 Stage 调度，全程透传根 `Async`，各节点派生子 `AsynCtx`。
 
 ```mermaid
 sequenceDiagram
@@ -25,9 +26,14 @@ sequenceDiagram
     participant E as Engine
     participant R as runtime.Store
     participant Repo as Repository
+    participant Store as BizStore
     participant B as EventBus/Audit
 
-    C->>E: Run(tpl, ctx)
+    C->>E: Run(tpl, save, vars)
+    opt save != nil
+        E->>C: 回调(in) 返回 (sql, args)
+        E->>Store: BizStore.Run(sql, args)（失败即返回，不建实例）
+    end
     E->>Repo: SaveTemplate(三键, Content)
     E->>Repo: SaveInstance(Running)
     E->>R: Put(id, State{record, tpl, done})
@@ -131,7 +137,7 @@ stateDiagram-v2
 3. **goroutine 不可强杀**：Go 无法中途终止 goroutine；超时/取消只能等动作返回，底层动作可能继续跑到结束。
 4. **终态取值已定为 Failed + 原因**：主动取消由 `Cancel` 写入传入 reason；实例 72h 超时到期由 `finalizeInstance` 回填 `instance deadline exceeded`；上下文错误回填 `Async.Err()`。不新增独立 Cancelled 状态。
 5. **子上下文超时粒度**：Stage/Step/Task 已派生子 `AsynCtx` 承载各自超时；`nodeTimedOut` 事后判定保留为兜底。节点超时触发后底层动作 goroutine 仍不可强杀，需等其返回。
-6. **总线实时推送在内存，审计历史已落库**：事件总线为进程内扇出，慢订阅 channel 满即丢弃；审计事件纳入仓储落 JSONL（`data/events/<实例ID>.jsonl`，按实例分文件），启动回填内存，重启后 WS 历史补发可查到。总线本身不做持久化，未被订阅到的实时推送不可追回。
+6. **总线实时推送在内存，审计历史已落库**：事件总线为进程内扇出，慢订阅 channel 满即丢弃；审计事件纳入仓储落文件（`data/events/<事件ID>.json`，一条一个文件，平铺），启动回填内存，重启后 WS 历史补发可查到。总线本身不做持久化，未被订阅到的实时推送不可追回。
 7. **运行态重启丢失**：同进程 `Resume` 依赖内存运行态；重启后 `Recover` 会重建运行态并续跑非暂停实例，`isPause` 实例保持 `Suspended` 等人工 `Resume`，届时由 `restartInstance` 重建并从断点续跑。
 
 ## 10. 相关代码
