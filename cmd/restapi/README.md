@@ -18,7 +18,7 @@ go run ./cmd/restapi -addr :8080 -config ./config
 | --- | --- | --- |
 | `POST` | `/api/v1/instances` | body `{"templateId":"...","vars":{...}}`，按模板 ID 拉起实例，返回 `201 {"instanceId":"..."}`（UUID v4） |
 | `GET` | `/api/v1/templates` | 模板列表 |
-| `GET` | `/api/v1/templates/{id}` | 模板详情（含原始内容与结构化步骤骨架 `stages`：Stage→Step→Task），不存在 404 |
+| `GET` | `/api/v1/templates/{id}` | 模板详情：扁平记录结构（`id/apiVersion/kind/version/description/creTime/spec/upTime/dlvTime`），`spec` 内含完整 Stage→Step→Task 定义，不存在 404 |
 | `GET` | `/api/v1/instances?page=&size=` | 实例分页列表（含总数）；`page` 缺省 1，`size` 缺省取总数（不分页），响应回显归一化后的值 |
 | `GET` | `/api/v1/instances/{id}` | 实例详情（节点与动作树），不存在 404 |
 | `GET` | `/api/v1/instances/{id}/name` | 业务名反查 biz 记录，返回 `200 {"instanceId":"...","name":"..."}`；无记录时 `name` 为空串 |
@@ -55,7 +55,7 @@ go run ./cmd/restapi -addr :8080 -config ./config
 
 | 目录 | 内容 |
 | --- | --- |
-| `templates/`、`instances/`、`events/` | 引擎模板、实例（JSON）；事件审计 `events/<事件ID>.json`（一条一个文件，平铺） |
+| `templates/`、`instances/`、`events/` | 引擎模板（`id/apiVersion/kind/version/description/spec` + 三个时间字段）、实例（JSON）；事件审计 `events/<事件ID>.json`（一条一个文件，平铺，时间字段为 `creTime/upTime/dlvTime`） |
 | `bizs/` | 业务记录，`<id>.json`，由引擎派发前的 `BizSaveFunc` 写入 |
 | `auths/` | 认证记录，`<id>.json`；启动时若缺少 `admin` 则写入一条种子 |
 

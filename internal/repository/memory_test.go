@@ -13,7 +13,10 @@ func newTemplate(id, desc, ver string) *v1.TemplateRecord {
 		Description: desc,
 		Version:     ver,
 		APIVersion:  "v1",
-		Content:     "{}",
+		Kind:        "Flow",
+		Spec: v1.Spec{Stages: []v1.Stage{{
+			Meta: v1.Meta{ID: "s1", Description: "阶段"},
+		}}},
 	}
 }
 
@@ -144,13 +147,13 @@ func TestEventsQueryFilter(t *testing.T) {
 	repo := NewMemory()
 	base := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
 
-	if err := repo.SaveEvent(&v1.Event{InstanceID: "inst-1", Operator: "alice", Timestamp: base}); err != nil {
+	if err := repo.SaveEvent(&v1.Event{InstanceID: "inst-1", Operator: "alice", CreTime: base}); err != nil {
 		t.Fatalf("save event: %v", err)
 	}
-	if err := repo.SaveEvent(&v1.Event{InstanceID: "inst-2", Operator: "alice", Timestamp: base.Add(time.Hour)}); err != nil {
+	if err := repo.SaveEvent(&v1.Event{InstanceID: "inst-2", Operator: "alice", CreTime: base.Add(time.Hour)}); err != nil {
 		t.Fatalf("save event: %v", err)
 	}
-	if err := repo.SaveEvent(&v1.Event{InstanceID: "inst-1", Operator: "bob", Timestamp: base.Add(2 * time.Hour)}); err != nil {
+	if err := repo.SaveEvent(&v1.Event{InstanceID: "inst-1", Operator: "bob", CreTime: base.Add(2 * time.Hour)}); err != nil {
 		t.Fatalf("save event: %v", err)
 	}
 
@@ -163,7 +166,7 @@ func TestEventsQueryFilter(t *testing.T) {
 		t.Fatalf("operator filter mismatch: %+v, err=%v", byOp, err)
 	}
 	byRange, err := repo.QueryEvents(v1.AuditQuery{Start: base.Add(-30 * time.Minute), End: base.Add(30 * time.Minute)})
-	if err != nil || len(byRange) != 1 || !byRange[0].Timestamp.Equal(base) {
+	if err != nil || len(byRange) != 1 || !byRange[0].CreTime.Equal(base) {
 		t.Fatalf("time range filter mismatch: %+v, err=%v", byRange, err)
 	}
 

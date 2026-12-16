@@ -31,6 +31,8 @@ cli terminate <id> [--reason ...]                 # 终止实例
 
 ## 轮询行为
 
+`templates get` 输出 `id/apiVersion/version/description` 抬头，随后把模板的 `spec` 渲染为 YAML（模板不再保存原文，命令也不再打印 content）。
+
 `run` 创建实例后默认轮询实例详情：间隔 1s，仅打印状态发生变化的节点行；进入终态（Completed / Failed / Terminated / Suspended）后输出完整详情树。`--timeout` 控制最大等待时长，超时返回错误；`--no-wait` 只创建并返回实例 ID，不轮询。
 
 `--node` 省略即作用于整个实例；传入 Stage/Step/Task 的 ID 时作用域为该节点及其全部后代。恢复继承来的暂停位时会自动放行最近的暂停根（实例根暂停下恢复任意子节点 = 恢复实例）。对已终态节点暂停、或时机不对的恢复，服务端返回 409，cli 原样打印服务端错误文案后以非零码退出。

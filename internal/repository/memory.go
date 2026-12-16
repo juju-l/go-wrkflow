@@ -27,29 +27,35 @@ func NewMemory() *MemoryRepository {
 
 var _ v1.Repository = (*MemoryRepository)(nil)
 
-// SaveTemplate 按唯一键 (ID, Description, Version) 写入；已存在则更新，保留 CreTime。
+// SaveTemplate 按唯一键 (ID, Description, Version) 写入；已存在则更新 spec 并保留 CreTime。
+// CreTime 由仓储在为零时补；UpTime/DlvTime 由调用方维护，仓储不改写。
 func (m *MemoryRepository) SaveTemplate(tpl *v1.TemplateRecord) error {
 	if tpl == nil {
 		return errors.New("template record is nil")
 	}
+	spec, err := v1.CloneSpec(tpl.Spec)
+	if err != nil {
+		return err
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	now := time.Now()
-	list := m.templates[tpl.ID]
+	cp := *tpl
+	cp.Spec = spec
+	list := m.templates[cp.ID]
 	for _, rec := range list {
-		if rec.Description == tpl.Description && rec.Version == tpl.Version {
-			rec.APIVersion = tpl.APIVersion
-			rec.Content = tpl.Content
-			rec.UpTime = now
+		if rec.Description == cp.Description && rec.Version == cp.Version {
+			cp.CreTime = rec.CreTime
+			*rec = cp
+			tpl.CreTime = cp.CreTime // 回填调用方，文件仓储随后写盘的就是同一条真值
 			return nil
 		}
 	}
-	if tpl.CreTime.IsZero() {
-		tpl.CreTime = now
+	if cp.CreTime.IsZero() {
+		cp.CreTime = time.Now()
 	}
-	tpl.UpTime = now
-	m.templates[tpl.ID] = append(list, tpl)
+	m.templates[cp.ID] = append(list, &cp)
+	tpl.CreTime = cp.CreTime
 	return nil
 }
 
@@ -59,7 +65,12 @@ func (m *MemoryRepository) LoadTemplate(id v1.TemplateID, version string, descri
 	defer m.mu.RUnlock()
 	for _, rec := range m.templates[id] {
 		if rec.Version == version && rec.Description == description {
+			spec, err := v1.CloneSpec(rec.Spec)
+			if err != nil {
+				return nil, err
+			}
 			cp := *rec
+			cp.Spec = spec
 			return &cp, nil
 		}
 	}
@@ -73,8 +84,11 @@ func (m *MemoryRepository) QueryTemplates(id v1.TemplateID) ([]*v1.TemplateRecor
 	list := m.templates[id]
 	out := make([]*v1.TemplateRecord, 0, len(list))
 	for _, rec := range list {
-		cp := *rec
-		out = append(out, &cp)
+		cp, err := cloneTemplate(rec)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, cp)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreTime.Before(out[j].CreTime) })
 	return out, nil
@@ -87,8 +101,11 @@ func (m *MemoryRepository) QueryAllTemplates() ([]*v1.TemplateRecord, error) {
 	out := make([]*v1.TemplateRecord, 0)
 	for _, list := range m.templates {
 		for _, rec := range list {
-			cp := *rec
-			out = append(out, &cp)
+			cp, err := cloneTemplate(rec)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, cp)
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -107,11 +124,9 @@ func (m *MemoryRepository) SaveInstance(inst *v1.InstanceRecord) error {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	now := time.Now()
 	if inst.CreTime.IsZero() {
-		inst.CreTime = now
+		inst.CreTime = time.Now()
 	}
-	inst.UpTime = now
 	m.instances[inst.ID] = inst
 	return nil
 }
@@ -190,6 +205,9 @@ func (m *MemoryRepository) SaveNodeState(node *v1.NodeRecord) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	if node.CreTime.IsZero() {
+		node.CreTime = time.Now()
+	}
 	inst, ok := m.instances[node.InstanceID]
 	if !ok {
 		return v1.ErrNotFound
@@ -264,15 +282,26 @@ func (m *MemoryRepository) QueryEvents(q v1.AuditQuery) ([]*v1.Event, error) {
 		if q.Operator != "" && evt.Operator != q.Operator {
 			continue
 		}
-		if !q.Start.IsZero() && evt.Timestamp.Before(q.Start) {
+		if !q.Start.IsZero() && evt.CreTime.Before(q.Start) {
 			continue
 		}
-		if !q.End.IsZero() && evt.Timestamp.After(q.End) {
+		if !q.End.IsZero() && evt.CreTime.After(q.End) {
 			continue
 		}
 		cp := *evt
 		out = append(out, &cp)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Timestamp.Before(out[j].Timestamp) })
+	sort.Slice(out, func(i, j int) bool { return out[i].CreTime.Before(out[j].CreTime) })
 	return out, nil
+}
+
+// cloneTemplate 复制模板记录并深拷贝 spec，避免调用方改到仓储内部对象。
+func cloneTemplate(rec *v1.TemplateRecord) (*v1.TemplateRecord, error) {
+	spec, err := v1.CloneSpec(rec.Spec)
+	if err != nil {
+		return nil, err
+	}
+	cp := *rec
+	cp.Spec = spec
+	return &cp, nil
 }

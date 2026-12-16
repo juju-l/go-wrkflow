@@ -16,7 +16,7 @@ func (e *Engine) publish(typ v1.EventType, instID v1.InstanceID, nodeID v1.NodeI
 		InstanceID: instID,
 		NodeID:     nodeID,
 		ActKind:    actKind,
-		Timestamp:  time.Now(),
+		CreTime:    time.Now(),
 		Operator:   operator,
 		Host:       e.host,
 		Payload:    payload,

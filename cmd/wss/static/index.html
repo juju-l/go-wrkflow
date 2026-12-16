@@ -411,12 +411,12 @@
       detail = await fetchJSON(`http://${host}/api/v1/instances/${instanceId}`);
       nodesById = new Map();
       (detail.nodes || []).forEach((n) => nodesById.set(n.id, n));
-      // 按模板拉步骤骨架；失败则退回详情已有节点。
+      // 按模板拉完整 spec，再投影成 Stage→Step→Task 骨架；失败则退回详情已有节点。
       tplStages = [];
       if (detail.templateId) {
         try {
           const tpl = await fetchJSON(`http://${host}/api/v1/templates/${detail.templateId}`);
-          tplStages = tpl.stages || [];
+          tplStages = templateStages(tpl);
         } catch (e) { /* 骨架缺失时用详情节点兜底 */ }
       }
       renderFlow();
@@ -473,6 +473,27 @@
     }
 
     // ---- 横向步骤链渲染 ----
+    // 把模板详情里的 spec.stages 投影为页面用的三层骨架（Stage→Step→Task）。
+    function templateStages(tpl) {
+      const stages = (tpl && tpl.spec && tpl.spec.stages) || [];
+      return stages.map((stage) => ({
+        id: stage.id,
+        level: "Stage",
+        desc: stage.description || stage.id,
+        children: (stage.steps || []).map((step) => ({
+          id: step.id,
+          level: "Step",
+          desc: step.description || step.id,
+          children: (step.tasks || []).map((task) => ({
+            id: task.id,
+            level: "Task",
+            desc: task.description || task.id,
+            children: [],
+          })),
+        })),
+      }));
+    }
+
     function collectTasks(stage) {
       // 摊平一个 Stage 下所有 Step 的 Task，保留顺序。
       const tasks = [];
@@ -745,7 +766,7 @@
       const box = $("latest");
       box.innerHTML = "";
       const items = [
-        ["时间", fmtTime(evt.timestamp)],
+        ["时间", fmtTime(evt.creTime)],
         ["类型", evt.type || "-"],
         ["实例", evt.instanceId || "-"],
         ["主机", evt.host || "-"],

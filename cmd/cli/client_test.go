@@ -140,7 +140,9 @@ func TestGetTemplate(t *testing.T) {
 	c, ts := newMockServer(t, func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(v1.TemplateDetailView{
 			TemplateView: v1.TemplateView{ID: "tpl-1"},
-			Content:      "apiVersion: v1",
+			Spec: v1.Spec{Stages: []v1.Stage{{
+				Meta: v1.Meta{ID: "s1", Description: "阶段"},
+			}}},
 		})
 	})
 	defer ts.Close()
@@ -149,7 +151,7 @@ func TestGetTemplate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d.ID != "tpl-1" || d.Content != "apiVersion: v1" {
+	if d.ID != "tpl-1" || len(d.Spec.Stages) != 1 || d.Spec.Stages[0].Meta.ID != "s1" {
 		t.Fatalf("mismatch: %+v", d)
 	}
 }

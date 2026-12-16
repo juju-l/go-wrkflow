@@ -8,7 +8,7 @@ import (
 )
 
 func evt(id v1.InstanceID, operator string, ts time.Time) *v1.Event {
-	return &v1.Event{InstanceID: id, Operator: operator, Timestamp: ts}
+	return &v1.Event{InstanceID: id, Operator: operator, CreTime: ts}
 }
 
 func TestQueryFilterByInstance(t *testing.T) {
@@ -50,7 +50,7 @@ func TestQueryFilterByTimeRange(t *testing.T) {
 	if err != nil {
 		t.Fatalf("query failed: %v", err)
 	}
-	if len(out) != 1 || !out[0].Timestamp.Equal(base) {
+	if len(out) != 1 || !out[0].CreTime.Equal(base) {
 		t.Fatalf("time range filter mismatch: %+v", out)
 	}
 }

@@ -143,9 +143,9 @@ cmd/restapi|cli|wss/  服务端(restapi，内置 sleep 演示执行器)与客户
 ### 5.1 已落地
 
 - 文件 JSON 仓储：实例 `<id>.json`，模板按三键（ID + Version + Description）命名；写操作先内存 upsert 再落盘，启动扫描目录回填。
-- `Recover()`：扫描非终态实例 → 三键读模板内容并解析回 `FlowTpl` → 重建运行态登记 → 后台 `recoverInstance` 续跑。
+- `Recover()`：扫描非终态实例 → 三键读模板记录并 `ToFlowTpl()` 重组出模板 → 重建运行态登记 → 后台 `recoverInstance` 续跑。
 - 续跑规则：已 `Succeeded` 子树跳过；`Suspended` 保持等待人工 `Resume`；中断在 `Running/Pending/Failed` 的节点保留已成功后代，重跑未完成部分；节点记录按 ID 去重，不重复追加。
-- 模板启动时由 `ImportTemplateDir` 扫描配置目录入库（`FlowTpl.Content` 存原始 YAML）；`Run` 仍按三键 `SaveTemplate` 保底落盘，供恢复解析回模板。
+- 模板启动时由 `ImportTemplateDir` 扫描配置目录入库，存 `FlowTpl` 的扁平记录（`spec` 为模板主体）；`Run` 仅在记录不存在时补写一次，已存在跳过，恢复直接用记录重组模板。
 
 ### 5.2 缺口与前提
 

@@ -71,9 +71,9 @@ func TestFileRepositoryEventsReload(t *testing.T) {
 	}
 	base := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
 	events := []*v1.Event{
-		{InstanceID: "inst-1", Operator: "alice", Type: v1.EventInstanceStarted, Timestamp: base},
-		{InstanceID: "inst-1", Operator: "alice", Type: v1.EventNodeSucceeded, Timestamp: base.Add(time.Minute)},
-		{InstanceID: "inst-2", Operator: "bob", Type: v1.EventInstanceFailed, Timestamp: base.Add(2 * time.Minute)},
+		{InstanceID: "inst-1", Operator: "alice", Type: v1.EventInstanceStarted, CreTime: base},
+		{InstanceID: "inst-1", Operator: "alice", Type: v1.EventNodeSucceeded, CreTime: base.Add(time.Minute)},
+		{InstanceID: "inst-2", Operator: "bob", Type: v1.EventInstanceFailed, CreTime: base.Add(2 * time.Minute)},
 	}
 	for _, evt := range events {
 		if err := repo.SaveEvent(evt); err != nil {
@@ -118,7 +118,7 @@ func TestFileRepositoryEventsIgnoreNonJSON(t *testing.T) {
 		t.Fatalf("mkdir: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(evtDir, "new-1.json"),
-		[]byte(`{"id":"new-1","type":"InstanceStarted","instanceId":"inst-8","timestamp":"2026-01-02T10:00:00Z"}`), 0o644); err != nil {
+		[]byte(`{"id":"new-1","type":"InstanceStarted","instanceId":"inst-8","creTime":"2026-01-02T10:00:00Z"}`), 0o644); err != nil {
 		t.Fatalf("write new: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(evtDir, "broken.json"), []byte("{not json"), 0o644); err != nil {
@@ -144,5 +144,57 @@ func TestFileRepositoryEventsIgnoreNonJSON(t *testing.T) {
 	all, err := repo.QueryEvents(v1.AuditQuery{})
 	if err != nil || len(all) != 1 || all[0].ID != "new-1" {
 		t.Fatalf("events mismatch: %+v, err=%v", all, err)
+	}
+}
+
+// TestTemplateSpecRoundTrip 模板 spec 落盘再读回：数值类型不漂移（整数仍是 int），
+// 且每次加载都是深拷贝，调用方改对象不会污染仓储。
+func TestTemplateSpecRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	repo, err := NewFile(dir)
+	if err != nil {
+		t.Fatalf("new file repo: %v", err)
+	}
+	rec := &v1.TemplateRecord{
+		ID:          "flow-num",
+		APIVersion:  "v1",
+		Kind:        "Flow",
+		Version:     "1.0.0",
+		Description: "数值模板",
+		UpTime:      time.Now(),
+		Spec: v1.Spec{Stages: []v1.Stage{{
+			Meta: v1.Meta{ID: "s1"},
+			Ext: v1.Ext{Action: []v1.Act{{
+				Name:   "sleep",
+				Params: map[string]any{"seconds": 3, "ratio": 1.5},
+			}}},
+		}}},
+	}
+	if err := repo.SaveTemplate(rec); err != nil {
+		t.Fatalf("save template: %v", err)
+	}
+
+	reloaded, err := NewFile(dir)
+	if err != nil {
+		t.Fatalf("reload repo: %v", err)
+	}
+	got, err := reloaded.LoadTemplate("flow-num", "1.0.0", "数值模板")
+	if err != nil {
+		t.Fatalf("load template: %v", err)
+	}
+	if v, ok := got.Spec.Stages[0].Action[0].Params["seconds"].(int); !ok || v != 3 {
+		t.Fatalf("seconds type = %T(%v), want int(3)", got.Spec.Stages[0].Action[0].Params["seconds"], got.Spec.Stages[0].Action[0].Params["seconds"])
+	}
+	if v, ok := got.Spec.Stages[0].Action[0].Params["ratio"].(float64); !ok || v != 1.5 {
+		t.Fatalf("ratio type = %T, want float64(1.5)", got.Spec.Stages[0].Action[0].Params["ratio"])
+	}
+
+	got.Spec.Stages[0].Meta.ID = "changed"
+	again, err := reloaded.LoadTemplate("flow-num", "1.0.0", "数值模板")
+	if err != nil {
+		t.Fatalf("load again: %v", err)
+	}
+	if again.Spec.Stages[0].Meta.ID != "s1" {
+		t.Fatalf("store polluted by caller mutation: %s", again.Spec.Stages[0].Meta.ID)
 	}
 }

@@ -46,10 +46,10 @@ func (l *Logger) Query(q v1.AuditQuery) ([]*v1.Event, error) {
 		if q.Operator != "" && e.Operator != q.Operator {
 			continue
 		}
-		if !q.Start.IsZero() && e.Timestamp.Before(q.Start) {
+		if !q.Start.IsZero() && e.CreTime.Before(q.Start) {
 			continue
 		}
-		if !q.End.IsZero() && e.Timestamp.After(q.End) {
+		if !q.End.IsZero() && e.CreTime.After(q.End) {
 			continue
 		}
 		out = append(out, e)

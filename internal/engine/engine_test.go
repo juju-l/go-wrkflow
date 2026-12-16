@@ -644,14 +644,15 @@ func TestRecoverResumesInterruptedInstance(t *testing.T) {
 	producer := &fakeExec{name: "producer", out: v1.Output{"value": "hello"}}
 	consumer := &fakeExec{name: "consumer", readFrom: "t1"}
 
-	// 模板按三键落库，供 Recover 读回解析。
-	if err := repo.SaveTemplate(&v1.TemplateRecord{
-		ID:          "flow-x1",
-		APIVersion:  "v1",
-		Version:     "1.0.0",
-		Description: "跨节点输出",
-		Content:     crossOutputTpl,
-	}); err != nil {
+	// 模板按三键落库（结构化 spec），供 Recover 读回重组。
+	seed := New()
+	tplX, err := seed.ParseTemplate(strings.NewReader(crossOutputTpl))
+	if err != nil {
+		t.Fatalf("parse template: %v", err)
+	}
+	recX := v1.NewTemplateRecord(tplX)
+	recX.UpTime = time.Now()
+	if err := repo.SaveTemplate(recX); err != nil {
 		t.Fatalf("save template: %v", err)
 	}
 
@@ -711,7 +712,7 @@ func TestCancelNotFound(t *testing.T) {
 	}
 }
 
-// TestRunPersistsTemplate Run 后模板按三键落库，Content 保留原始 YAML，供重启恢复读回。
+// TestRunPersistsTemplate Run 后模板按三键落库扁平记录（含 Kind 与完整 Spec），供重启恢复重组。
 func TestRunPersistsTemplate(t *testing.T) {
 	dir := t.TempDir()
 	repo, err := repository.NewFile(dir)
@@ -731,11 +732,56 @@ func TestRunPersistsTemplate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load template: %v", err)
 	}
-	if rec.Content == "" {
-		t.Fatal("template Content should be persisted")
+	if len(rec.Spec.Stages) == 0 {
+		t.Fatal("template spec should be persisted")
 	}
-	if !strings.Contains(rec.Content, "flow-a") {
-		t.Fatalf("content mismatch: %s", rec.Content)
+	if rec.Spec.Stages[0].Meta.ID != "s1" {
+		t.Fatalf("spec mismatch: %+v", rec.Spec.Stages[0])
+	}
+	if rec.Kind != "Flow" {
+		t.Fatalf("kind mismatch: %s", rec.Kind)
+	}
+}
+
+// TestRunDoesNotOverwriteExistingTemplate 模板已落库时，运行不得用内存里的模板覆盖仓储记录。
+func TestRunDoesNotOverwriteExistingTemplate(t *testing.T) {
+	dir := t.TempDir()
+	repo, err := repository.NewFile(dir)
+	if err != nil {
+		t.Fatalf("new file repo: %v", err)
+	}
+	e := New(WithRepository(repo))
+	e.registry.Register(&fakeExec{name: "validate", out: v1.Output{"ok": true}})
+
+	seed := parseTpl(t, e, successTpl)
+	rec := v1.NewTemplateRecord(seed)
+	rec.UpTime = time.Now().Add(-time.Hour)
+	if err := repo.SaveTemplate(rec); err != nil {
+		t.Fatalf("save template: %v", err)
+	}
+	before, err := repo.LoadTemplate("flow-a", "1.0.0", "测试流程")
+	if err != nil {
+		t.Fatalf("load before: %v", err)
+	}
+
+	// 同三键但内容被改过的模板再运行：应直接复用记录，不覆盖。
+	mutated := parseTpl(t, e, successTpl)
+	mutated.Spec.Stages[0].Meta.ID = "hacked"
+	instID, err := e.Run(mutated, nil, nil)
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	wait(t, e, instID)
+
+	after, err := repo.LoadTemplate("flow-a", "1.0.0", "测试流程")
+	if err != nil {
+		t.Fatalf("load after: %v", err)
+	}
+	if after.Spec.Stages[0].Meta.ID != "s1" {
+		t.Fatalf("stored template overwritten: %s", after.Spec.Stages[0].Meta.ID)
+	}
+	if !after.UpTime.Equal(before.UpTime) {
+		t.Fatalf("template upTime changed by run: %s -> %s", before.UpTime, after.UpTime)
 	}
 }
 

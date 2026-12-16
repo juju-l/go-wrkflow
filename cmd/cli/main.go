@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"go-wrkflow/app/vipex.cc/wkf/v1"
+
+	"gopkg.in/yaml.v3"
 )
 
 const defaultServer = "http://127.0.0.1:8080"
@@ -84,7 +86,11 @@ func runTemplates(server string, args []string) error {
 		if err != nil {
 			return err
 		}
-		fmt.Printf("id=%s apiVersion=%s version=%s description=%s\ncontent:\n%s\n", d.ID, d.APIVersion, d.Version, d.Description, d.Content)
+		spec, err := yaml.Marshal(d.Spec)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("id=%s apiVersion=%s version=%s description=%s\nspec:\n%s\n", d.ID, d.APIVersion, d.Version, d.Description, spec)
 		return nil
 	}
 	return fmt.Errorf("unknown templates subcommand: %s", sub)

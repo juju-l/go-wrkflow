@@ -28,7 +28,7 @@
 
 | 类型 | 归属文件 | 职责 |
 | --- | --- | --- |
-| `TemplateRecord` | `persistence.go` | 模板持久化记录：ID、APIVersion、Version、Description、原始 YAML 内容 `Content`、创建/更新时间 |
+| `TemplateRecord` | `persistence.go` | 模板持久化记录：ID、APIVersion、Kind、Version、Description、模板主体 `Spec`、创建/更新/投递时间（`DlvTime` 恒为零） |
 | `InstanceRecord` | `persistence.go` | 实例记录：ID、模板三键、实例状态、实例根暂停位 `IsPause`、上下文变量 `Vars`、节点树 `Nodes`、终止原因、创建/更新/投递时间 |
 | `NodeRecord` | `persistence.go` | 节点记录：实例 ID、节点 ID、父节点 ID、层级、模板 ID、节点状态、暂停根标记 `IsPause`、是否已唤醒、输入/输出、动作树 `Acts`、重试次数、错误、耗时、时间戳 |
 | `ActRecord` | `persistence.go` | 动作记录：动作类别、名称、输入、输出、动作状态、错误、耗时、重试次数、时间戳 |
@@ -55,7 +55,7 @@
 仓储初始化时：
 
 1. 创建 `templates/`、`instances/`、`events/` 目录。
-2. `loadTemplates`：扫描模板目录 `.json`，反序列化为 `TemplateRecord` 并按三键回填内存。
+2. `loadTemplates`：扫描模板目录 `.json`，反序列化为 `TemplateRecord` 并按三键回填内存；`spec` 经 YAML 往返深拷贝，JSON 里的数字在此复原为整数。
 3. `loadInstances`：扫描实例目录 `.json`，反序列化为 `InstanceRecord` 并回填内存。
 4. `loadEvents`：只扫描 `events/` 根目录的 `*.json`，每个文件反序列化为一条 `Event` 回填内存；子目录与非 `*.json` 文件忽略；单个损坏文件跳过，不阻断启动。
 5. 模板或实例文件反序列化失败即返回错误、中断仓储初始化；事件文件损坏只跳过该条（审计历史不参与状态恢复）。
@@ -67,10 +67,10 @@ flowchart TD
     A[启动 Recover] --> B[QueryInstances 全量拉取]
     B --> C{instanceTerminal?<br/>Completed/Failed/Terminated}
     C -- 是 --> X[跳过，不参与恢复]
-    C -- 否 --> D[三键 LoadTemplate 读回 Content]
-    D --> E{模板存在且可解析?}
+    C -- 否 --> D[三键 LoadTemplate 读回记录]
+    D --> E{模板存在?}
     E -- 否 --> W[记 Warn，跳过该实例]
-    E -- 是 --> F[parser.Parse 回 FlowTpl]
+    E -- 是 --> F[ToFlowTpl 重组出完整模板]
     F --> G[runtime.Put 重建运行态]
     G --> H[后台 recoverInstance 续跑]
     H --> I[逐 Stage/Step/Task 定位已有节点]
@@ -83,9 +83,9 @@ flowchart TD
 
 ### 6.2 模板读回与解析
 
-- `recoverTemplate` 按实例记录的 `TemplateID + TemplateVersion + Description` 三键 `LoadTemplate`，取 `Content` 经 `parser.Parse` 解析回 `FlowTpl`。
-- 模板缺失、三键不匹配或解析失败：记 `Warn` 日志并跳过该实例，不登记运行态、不续跑。
-- 模板启动由 `ImportTemplateDir` 扫描配置目录入库（`FlowTpl.Content` 存原始 YAML），`Run` 仍按三键 `SaveTemplate` 保底落盘；恢复时从仓储读回，不依赖外部模板文件。
+- `recoverTemplate` 按实例记录的 `TemplateID + TemplateVersion + Description` 三键 `LoadTemplate`，取记录经 `ToFlowTpl()` 回填 `metadata` 后直接作为运行期模板，不再经过 YAML 解析。
+- 模板缺失或三键不匹配：记 `Warn` 日志并跳过该实例，不登记运行态、不续跑。
+- 模板由 `ImportTemplateDir` 扫描配置目录入库（存 `FlowTpl` 的扁平记录，`spec` 为模板主体）；`Run` 仅在记录不存在时补写一次，已存在则跳过；恢复只从仓储读记录，不依赖外部模板文件。
 
 ### 6.3 后台续跑
 

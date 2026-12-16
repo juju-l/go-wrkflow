@@ -83,34 +83,6 @@ func projectNode(n *v1.NodeRecord, paused bool) v1.NodeView {
 	}
 }
 
-// projectTplStages 把模板结构化树投影为只读步骤骨架（Stage→Step→Task，不含运行状态）。
-func projectTplStages(tpl *v1.FlowTpl) []v1.TplNodeView {
-	if tpl == nil {
-		return nil
-	}
-	out := make([]v1.TplNodeView, 0, len(tpl.Spec.Stages))
-	for i := range tpl.Spec.Stages {
-		st := &tpl.Spec.Stages[i]
-		stage := v1.TplNodeView{ID: st.Meta.ID, Level: v1.LevelStage, Desc: st.Meta.Description}
-		for j := range st.Steps {
-			sp := &st.Steps[j]
-			step := v1.TplNodeView{ID: sp.Meta.ID, Level: v1.LevelStep, ParentID: st.Meta.ID, Desc: sp.Meta.Description}
-			for k := range sp.Tasks {
-				tk := &sp.Tasks[k]
-				step.Children = append(step.Children, v1.TplNodeView{
-					ID:       tk.Meta.ID,
-					Level:    v1.LevelTask,
-					ParentID: sp.Meta.ID,
-					Desc:     tk.Meta.Description,
-				})
-			}
-			stage.Children = append(stage.Children, step)
-		}
-		out = append(out, stage)
-	}
-	return out
-}
-
 func projectAct(a *v1.ActRecord) v1.ActView {
 	if a == nil {
 		return v1.ActView{}

@@ -102,17 +102,15 @@ func (e *Engine) ParseTemplate(reader io.Reader) (*v1.FlowTpl, error) {
 	if err != nil {
 		return nil, err
 	}
-	tpl, err := e.parser.Parse(data)
-	if err != nil {
-		return nil, err
-	}
-	tpl.Content = string(data)
-	return tpl, nil
+	return e.parser.Parse(data)
 }
 
 func (e *Engine) Run(tpl *v1.FlowTpl, save v1.BizSaveFunc, vars map[string]any) (v1.InstanceID, error) {
 	if tpl == nil {
 		return "", errors.New("template is nil")
+	}
+	if tpl.Metadata.ID == "" || tpl.Metadata.Version == "" || tpl.Metadata.Description == "" {
+		return "", errors.New("template metadata id/version/description is required")
 	}
 	instID := e.nextInstID()
 	// 业务落库前置于实例建档：失败时不留下 Running 实例，避免恢复流程捡到脏态。
@@ -131,18 +129,21 @@ func (e *Engine) Run(tpl *v1.FlowTpl, save v1.BizSaveFunc, vars map[string]any) 
 		Status:          v1.InstanceRunning,
 		Vars:            vars,
 		CreTime:         now,
+		UpTime:          now,
 	}
 
-	// 模板按三键持久化，供重启恢复时读回解析。
-	_ = e.repo.SaveTemplate(&v1.TemplateRecord{
-		ID:          inst.TemplateID,
-		APIVersion:  inst.APIVersion,
-		Version:     inst.TemplateVersion,
-		Description: inst.Description,
-		Content:     tpl.Content,
-		CreTime:     now,
-		UpTime:      now,
-	})
+	// 模板只由「导入」或「首次运行」落库一次：已存在则直接复用记录里的 spec，
+	// 避免用内存里可能过期的模板覆盖仓储中的新版本，也不让运行刷新模板的 upTime。
+	if _, err := e.repo.LoadTemplate(inst.TemplateID, inst.TemplateVersion, inst.Description); err != nil {
+		if !errors.Is(err, v1.ErrNotFound) {
+			return "", err
+		}
+		rec := v1.NewTemplateRecord(tpl)
+		rec.UpTime = now
+		if err := e.repo.SaveTemplate(rec); err != nil {
+			return "", err
+		}
+	}
 
 	// 先落运行中实例并登记运行态，立即返回 ID；编排放后台 goroutine。
 	_ = e.repo.SaveInstance(inst)
@@ -220,13 +221,13 @@ func (e *Engine) Recover() error {
 	return nil
 }
 
-// recoverTemplate 按三键从模板仓储读回内容并解析为 FlowTpl。
+// recoverTemplate 按三键从模板仓储读回记录并重组为 FlowTpl（spec 已由仓储深拷贝）。
 func (e *Engine) recoverTemplate(inst *v1.InstanceRecord) (*v1.FlowTpl, error) {
 	tplRec, err := e.repo.LoadTemplate(inst.TemplateID, inst.TemplateVersion, inst.Description)
 	if err != nil {
 		return nil, err
 	}
-	return e.parser.Parse([]byte(tplRec.Content))
+	return tplRec.ToFlowTpl(), nil
 }
 
 // recoverInstance 后台从断点续跑单个实例。
@@ -488,37 +489,28 @@ func (e *Engine) ImportTemplateDir(dir string) error {
 				v1.LogField{Key: "err", Value: err.Error()})
 			continue
 		}
-		tpl.Content = string(data)
-		now := time.Now()
-		_ = e.repo.SaveTemplate(&v1.TemplateRecord{
-			ID:          v1.TemplateID(tpl.Metadata.ID),
-			APIVersion:  tpl.APIVersion,
-			Version:     tpl.Metadata.Version,
-			Description: tpl.Metadata.Description,
-			Content:     tpl.Content,
-			CreTime:     now,
-			UpTime:      now,
-		})
+		rec := v1.NewTemplateRecord(tpl)
+		rec.UpTime = time.Now()
+		if err := e.repo.SaveTemplate(rec); err != nil {
+			e.log.Warn("import template: save",
+				v1.LogField{Key: "file", Value: name},
+				v1.LogField{Key: "err", Value: err.Error()})
+		}
 	}
 	return nil
 }
 
 // loadTemplateRecord 按 ID 取最新一条模板记录；不存在返回 v1.ErrNotFound。
 func (e *Engine) loadTemplateRecord(id v1.TemplateID) (*v1.TemplateRecord, error) {
-	recs, err := e.repo.QueryAllTemplates()
+	recs, err := e.repo.QueryTemplates(id)
 	if err != nil {
 		return nil, err
 	}
-	var latest *v1.TemplateRecord
-	for _, r := range recs {
-		if r.ID == id {
-			latest = r // 列表按创建时间升序，覆盖到最后一条即最新
-		}
-	}
-	if latest == nil {
+	if len(recs) == 0 {
 		return nil, v1.ErrNotFound
 	}
-	return latest, nil
+	// QueryTemplates 按创建时间升序，末条即该 ID 的最新版本。
+	return recs[len(recs)-1], nil
 }
 
 // saveBiz 调用调用方回调产出 SQL 并执行一次，in 固定为 vars + instanceId。
@@ -566,12 +558,7 @@ func (e *Engine) RunByTemplateID(tplID v1.TemplateID, save v1.BizSaveFunc, vars 
 	if err != nil {
 		return "", err
 	}
-	tpl, err := e.parser.Parse([]byte(rec.Content))
-	if err != nil {
-		return "", err
-	}
-	tpl.Content = rec.Content
-	return e.Run(tpl, save, vars)
+	return e.Run(rec.ToFlowTpl(), save, vars)
 }
 
 // ListTemplates 列出全部已入库模板的对外视图。
@@ -585,6 +572,7 @@ func (e *Engine) ListTemplates() ([]v1.TemplateView, error) {
 		out = append(out, v1.TemplateView{
 			ID:          r.ID,
 			APIVersion:  r.APIVersion,
+			Kind:        r.Kind,
 			Version:     r.Version,
 			Description: r.Description,
 			CreTime:     r.CreTime,
@@ -593,13 +581,9 @@ func (e *Engine) ListTemplates() ([]v1.TemplateView, error) {
 	return out, nil
 }
 
-// GetTemplate 按 ID 返回模板详情视图（含原始内容与结构化步骤骨架）；不存在返回 v1.ErrNotFound。
+// GetTemplate 按 ID 返回模板详情（扁平记录 + 完整 spec）；不存在返回 v1.ErrNotFound。
 func (e *Engine) GetTemplate(id v1.TemplateID) (*v1.TemplateDetailView, error) {
 	rec, err := e.loadTemplateRecord(id)
-	if err != nil {
-		return nil, err
-	}
-	tpl, err := e.parser.Parse([]byte(rec.Content))
 	if err != nil {
 		return nil, err
 	}
@@ -607,12 +591,14 @@ func (e *Engine) GetTemplate(id v1.TemplateID) (*v1.TemplateDetailView, error) {
 		TemplateView: v1.TemplateView{
 			ID:          rec.ID,
 			APIVersion:  rec.APIVersion,
+			Kind:        rec.Kind,
 			Version:     rec.Version,
 			Description: rec.Description,
 			CreTime:     rec.CreTime,
 		},
-		Content: rec.Content,
-		Stages:  projectTplStages(tpl),
+		Spec:    rec.Spec,
+		UpTime:  rec.UpTime,
+		DlvTime: rec.DlvTime,
 	}, nil
 }
 

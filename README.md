@@ -174,8 +174,10 @@ auth 存储需先有该用户记录：文件存储由 `SeedAdminAuth()` 写入 `
 ### 持久化与断点续跑
 
 - REST / WS 入口默认用**本地文件仓储**（`-data` 目录，默认 `./data`）：实例、节点、动作、模板落盘 JSON，审计事件一条一个 JSON 文件（`events/<事件ID>.json` 平铺），启动时加载回内存；后续可替换为 DB/Redis 后端，引擎编排不变。
+- 模板记录是 **`FlowTpl` 的扁平结构**：`id / apiVersion / kind / version / description / spec` + `creTime / upTime / dlvTime`，`spec` 即模板主体（Stage→Step→Task 完整定义），不保存模板原文。模板只在**导入**或**首次运行**时落库，已存在则跳过，运行不会改写模板记录。
+- 所有记录统一三个时间字段：`creTime` 由仓储在为零时补，`upTime` / `dlvTime` 由引擎维护；模板的 `dlvTime` 恒为零值（无投递语义）。
 - 启动时 `Recover()` 扫描非终态实例并从断点续跑：已 `Succeeded` 的子树跳过；`Suspended` 保持等待人工 `Resume`；中断在 `Running/Pending/Failed` 的节点保留已成功后代，重跑未完成部分。
-- 模板按 **ID + Version + Description** 三键定位读回。
+- 模板按 **ID + Version + Description** 三键定位读回，`ToFlowTpl()` 回填 `metadata` 后直接运行，不再经过 YAML 解析。
 - 中断节点重跑**要求业务动作幂等**（下单/扣库存等不可重复生效）；`Cancel` 置 Failed + 原因并中断后台编排，终态不引入独立 Cancelled 状态。
 
 ### 已知限制
@@ -212,7 +214,7 @@ go run ./cmd/restapi -addr :8080 -config ./config
 - 唯一持有 engine / bus / audit / repo；启动扫描 `-config` 目录全部 `.yml/.yaml` 模板入库，`Recover()` 续跑上次未完成实例。
 - REST 资源面（`:8080`）：
   - `POST /api/v1/instances`，body `{"templateId":"<模板ID>","vars":{...}}`，异步返回 `201 {"instanceId":"..."}`（实例 ID 为 UUID）。
-  - `GET /api/v1/templates`、`GET /api/v1/templates/{id}`
+  - `GET /api/v1/templates`、`GET /api/v1/templates/{id}`：详情为扁平记录结构（含完整 `spec`），不再单独返回 `stages` 骨架
   - `GET /api/v1/instances?page=1&size=10`、`GET /api/v1/instances/{id}`
   - `GET /api/v1/instances/{id}/name`：用实例 ID 反查 `biz.name`，无记录返回 200 + 空串（实例视图不含 name）
   - 控制面：`POST /api/v1/instances/{id}/resume`、`/pause`（body `{"nodeId":"..."}`，省略即实例根，传 Stage/Step/Task 则作用于该节点及全部后代）、`/terminate`（body `{"reason":"..."}`）。

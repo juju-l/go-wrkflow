@@ -21,11 +21,13 @@ go get gorm.io/datatypes
 CREATE TABLE IF NOT EXISTS wkf_templates (
     id            VARCHAR(64)  NOT NULL,
     api_version   VARCHAR(32)  NOT NULL DEFAULT '',
+    kind          VARCHAR(32)  NOT NULL DEFAULT '',
     version       VARCHAR(32)  NOT NULL DEFAULT '',
     description   VARCHAR(255) NOT NULL DEFAULT '',
-    content       TEXT         NOT NULL,
+    spec          JSONB        NOT NULL DEFAULT '{}'::jsonb,
     cre_time      TIMESTAMPTZ  NOT NULL,
     up_time       TIMESTAMPTZ  NOT NULL,
+    dlv_time      TIMESTAMPTZ  NOT NULL,
     PRIMARY KEY (id, version, description)
 );
 
@@ -98,11 +100,13 @@ CREATE TABLE IF NOT EXISTS wkf_events (
     operator    VARCHAR(64)   NOT NULL DEFAULT '',
     host        VARCHAR(128)  NOT NULL DEFAULT '',
     payload     JSONB         NOT NULL DEFAULT '{}'::jsonb,
-    timestamp   TIMESTAMPTZ   NOT NULL
+    cre_time    TIMESTAMPTZ   NOT NULL,
+    up_time     TIMESTAMPTZ   NOT NULL,
+    dlv_time    TIMESTAMPTZ   NOT NULL
 );
 CREATE INDEX idx_wkf_events_instance ON wkf_events (instance_id);
 CREATE INDEX idx_wkf_events_operator ON wkf_events (operator);
-CREATE INDEX idx_wkf_events_time     ON wkf_events (timestamp);
+CREATE INDEX idx_wkf_events_time     ON wkf_events (cre_time);
 ```
 
 > 外键（`wkf_nodes.instance_id → wkf_instances.id`、`wkf_acts.node_id → wkf_nodes.id`）可按一致性要求补充；若采用下文"整树删旧插新"的级联策略，需注意删除顺序。生产环境建议用上面的 SQL 初始化，`AutoMigrate` 仅作开发期便利。
@@ -129,13 +133,15 @@ import (
 // ---------- 模型 ----------
 
 type templateModel struct {
-	ID          string    `gorm:"column:id;primaryKey"`
-	APIVersion  string    `gorm:"column:api_version"`
-	Version     string    `gorm:"column:version"`
-	Description string    `gorm:"column:description"`
-	Content     string    `gorm:"column:content"`
-	CreTime     time.Time `gorm:"column:cre_time"`
-	UpTime      time.Time `gorm:"column:up_time"`
+	ID          string         `gorm:"column:id;primaryKey"`
+	APIVersion  string         `gorm:"column:api_version"`
+	Kind        string         `gorm:"column:kind"`
+	Version     string         `gorm:"column:version"`
+	Description string         `gorm:"column:description"`
+	Spec        datatypes.JSON `gorm:"column:spec"`
+	CreTime     time.Time      `gorm:"column:cre_time"`
+	UpTime      time.Time      `gorm:"column:up_time"`
+	DlvTime     time.Time      `gorm:"column:dlv_time"`
 }
 
 func (templateModel) TableName() string { return "wkf_templates" }
@@ -208,7 +214,9 @@ type eventModel struct {
 	Operator   string         `gorm:"column:operator;index"`
 	Host       string         `gorm:"column:host"`
 	Payload    datatypes.JSON `gorm:"column:payload"`
-	Timestamp  time.Time      `gorm:"column:timestamp;index"`
+	CreTime    time.Time      `gorm:"column:cre_time;index"`
+	UpTime     time.Time      `gorm:"column:up_time"`
+	DlvTime    time.Time      `gorm:"column:dlv_time"`
 }
 
 func (eventModel) TableName() string { return "wkf_events" }
@@ -454,13 +462,13 @@ func (r *PgsqlRepository) QueryEvents(q v1.AuditQuery) ([]*v1.Event, error) {
 		tx = tx.Where("operator = ?", q.Operator)
 	}
 	if !q.Start.IsZero() {
-		tx = tx.Where("timestamp >= ?", q.Start)
+		tx = tx.Where("cre_time >= ?", q.Start)
 	}
 	if !q.End.IsZero() {
-		tx = tx.Where("timestamp <= ?", q.End)
+		tx = tx.Where("cre_time <= ?", q.End)
 	}
 	var ms []eventModel
-	if err := tx.Order("timestamp ASC").Find(&ms).Error; err != nil {
+	if err := tx.Order("cre_time ASC").Find(&ms).Error; err != nil {
 		return nil, err
 	}
 	out := make([]*v1.Event, 0, len(ms))
@@ -486,24 +494,29 @@ func toTemplateModel(t *v1.TemplateRecord) *templateModel {
 	return &templateModel{
 		ID:          string(t.ID),
 		APIVersion:  t.APIVersion,
+		Kind:        t.Kind,
 		Version:     t.Version,
 		Description: t.Description,
-		Content:     t.Content,
+		Spec:        marshalJSON(t.Spec),
 		CreTime:     t.CreTime,
 		UpTime:      t.UpTime,
+		DlvTime:     t.DlvTime,
 	}
 }
 
 func toTemplateRecord(m *templateModel) *v1.TemplateRecord {
-	return &v1.TemplateRecord{
+	rec := &v1.TemplateRecord{
 		ID:          v1.TemplateID(m.ID),
 		APIVersion:  m.APIVersion,
+		Kind:        m.Kind,
 		Version:     m.Version,
 		Description: m.Description,
-		Content:     m.Content,
 		CreTime:     m.CreTime,
 		UpTime:      m.UpTime,
+		DlvTime:     m.DlvTime,
 	}
+	_ = jsonUnmarshal(m.Spec, &rec.Spec) // 读回后由引擎 ToFlowTpl 重组；数值由 CloneSpec 复原为 int
+	return rec
 }
 
 func toInstanceModel(inst *v1.InstanceRecord) *instanceModel {
@@ -642,7 +655,9 @@ func toEventModel(e *v1.Event) *eventModel {
 		Operator:   e.Operator,
 		Host:       e.Host,
 		Payload:    marshalJSON(e.Payload),
-		Timestamp:  e.Timestamp,
+		CreTime:    e.CreTime,
+		UpTime:     e.UpTime,
+		DlvTime:    e.DlvTime,
 	}
 }
 
@@ -656,7 +671,9 @@ func toEventRecord(m *eventModel) *v1.Event {
 		Operator:   m.Operator,
 		Host:       m.Host,
 		Payload:    unmarshalMap(m.Payload),
-		Timestamp:  m.Timestamp,
+		CreTime:    m.CreTime,
+		UpTime:     m.UpTime,
+		DlvTime:    m.DlvTime,
 	}
 }
 ```
@@ -669,6 +686,13 @@ func jsonMarshal(v any) ([]byte, error) {
 		return []byte("{}"), nil
 	}
 	return json.Marshal(v)
+}
+
+func jsonUnmarshal(b datatypes.JSON, v any) error {
+	if len(b) == 0 {
+		return nil
+	}
+	return json.Unmarshal(b, v)
 }
 
 func unmarshalMap(b datatypes.JSON) map[string]any {
@@ -719,7 +743,7 @@ if err != nil {
 
 ### 事件排序的已知限制
 
-`QueryEvents` 仅按 `Timestamp` 升序排序，**没有稳定的次级排序键**：
+`QueryEvents` 仅按 `CreTime` 升序排序，**没有稳定的次级排序键**：
 
 - 同一毫秒/微秒内产生的多条事件（例如一个 Task 完成后连带触发的 Stage 汇总、后继派发）时间戳可能相同，返回顺序在内存切片与文件加载之间不保证一致；
 - 文件布局为"一条一个文件"且平铺，落盘顺序不再天然保留（不再有追加式日志的写入顺序），只能依赖时间戳；

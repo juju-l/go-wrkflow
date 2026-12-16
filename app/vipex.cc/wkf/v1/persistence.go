@@ -54,15 +54,46 @@ type ActRecord struct {
 	DlvTime    time.Time      `json:"dlvTime"`
 }
 
-// 唯一键: (ID, Description, Version)
+// TemplateRecord 模板持久化记录：FlowTpl 的扁平结构（metadata 拆成顶层列）+ 三个时间字段。
+// 唯一键: (ID, Description, Version)。
 type TemplateRecord struct {
 	ID          TemplateID `json:"id"`
 	APIVersion  string     `json:"apiVersion"`
+	Kind        string     `json:"kind"`
 	Version     string     `json:"version"`
 	Description string     `json:"description"`
-	Content     string     `json:"content"`
+	Spec        Spec       `json:"spec"`
 	CreTime     time.Time  `json:"creTime"`
 	UpTime      time.Time  `json:"upTime"`
+	// DlvTime 模板无投递语义，恒为零值；保留字段只为与实例/节点/动作/事件保持同一套时间结构。
+	DlvTime time.Time `json:"dlvTime"`
+}
+
+// NewTemplateRecord 由完整模板生成持久化记录；生产路径只负责塞值，
+// CreTime 由仓储在为零时补，UpTime 由调用方（引擎）写入。
+func NewTemplateRecord(tpl *FlowTpl) *TemplateRecord {
+	return &TemplateRecord{
+		ID:          TemplateID(tpl.Metadata.ID),
+		APIVersion:  tpl.APIVersion,
+		Kind:        tpl.Kind,
+		Version:     tpl.Metadata.Version,
+		Description: tpl.Metadata.Description,
+		Spec:        tpl.Spec,
+	}
+}
+
+// ToFlowTpl 由记录重组回完整模板：metadata 三段回填，其余字段原样取用。
+func (r *TemplateRecord) ToFlowTpl() *FlowTpl {
+	return &FlowTpl{
+		APIVersion: r.APIVersion,
+		Kind:       r.Kind,
+		Metadata: Metadata{
+			ID:          string(r.ID),
+			Description: r.Description,
+			Version:     r.Version,
+		},
+		Spec: r.Spec,
+	}
 }
 
 type InstanceQuery struct {

@@ -48,29 +48,23 @@ type ActView struct {
 	CostMS int64          `json:"costMs"`
 }
 
-// TemplateView 模板对外展示（模板只存一次，无 UpTime）
+// TemplateView 模板列表项：只含标识与创建时间，不带模板主体。
 type TemplateView struct {
 	ID          TemplateID `json:"id"`
 	APIVersion  string     `json:"apiVersion"`
+	Kind        string     `json:"kind"`
 	Version     string     `json:"version"`
 	Description string     `json:"description"`
 	CreTime     time.Time  `json:"creTime"`
 }
 
-// TemplateDetailView 模板详情：在列表视图基础上携带原始模板内容与结构化步骤骨架。
+// TemplateDetailView 模板详情：扁平结构，等价于 TemplateRecord 去掉内部字段，
+// 模板主体通过 spec 返回（Stage→Step→Task 的完整定义），不再单独投影骨架。
 type TemplateDetailView struct {
 	TemplateView
-	Content string        `json:"content"`
-	Stages  []TplNodeView `json:"stages"`
-}
-
-// TplNodeView 模板结构化步骤节点（Stage→Step→Task 树），供前端渲染完整链路骨架。
-type TplNodeView struct {
-	ID       string        `json:"id"`
-	Level    NodeLevel     `json:"level"`
-	ParentID string        `json:"parentId"`
-	Desc     string        `json:"description"`
-	Children []TplNodeView `json:"children"`
+	Spec    Spec      `json:"spec"`
+	UpTime  time.Time `json:"upTime"`
+	DlvTime time.Time `json:"dlvTime"`
 }
 
 type PageQuery struct {

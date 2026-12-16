@@ -49,15 +49,18 @@ const (
 )
 
 type Event struct {
-	ID         string         `json:"id"`
-	Type       EventType      `json:"type"`
-	InstanceID InstanceID     `json:"instanceId"`
-	NodeID     NodeID         `json:"nodeId"`
-	ActKind    ActKind        `json:"actKind"`
-	Timestamp  time.Time      `json:"timestamp"`
-	Operator   string         `json:"operator"`
-	Host       string         `json:"host"`
-	Payload    map[string]any `json:"payload"`
+	ID         string     `json:"id"`
+	Type       EventType  `json:"type"`
+	InstanceID InstanceID `json:"instanceId"`
+	NodeID     NodeID     `json:"nodeId"`
+	ActKind    ActKind    `json:"actKind"`
+	// 事件统一使用三个时间字段：CreTime 为事件发生时间（引擎写入），UpTime/DlvTime 预留，当前恒为零值。
+	CreTime  time.Time      `json:"creTime"`
+	UpTime   time.Time      `json:"upTime"`
+	DlvTime  time.Time      `json:"dlvTime"`
+	Operator string         `json:"operator"`
+	Host     string         `json:"host"`
+	Payload  map[string]any `json:"payload"`
 }
 
 type EventBus interface {

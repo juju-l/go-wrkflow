@@ -261,7 +261,7 @@ func TestGetTemplateOK(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &detail); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if detail.ID != v1.TemplateID(tplID) || detail.Content == "" {
+	if detail.ID != v1.TemplateID(tplID) || len(detail.Spec.Stages) == 0 || detail.Kind != "Flow" {
 		t.Fatalf("template detail mismatch: %+v", detail)
 	}
 }

@@ -12,10 +12,10 @@
 
 `Engine.Run(tpl, save, vars)` 执行步骤：
 
-1. 校验模板非空；`vars` 为实例入参变量表（nil 表示无外部变量）。
+1. 校验模板非空且 `metadata.id/version/description` 三段齐备；`vars` 为实例入参变量表（nil 表示无外部变量）。
 2. 生成实例 ID（UUID v4，`util/id.New()`）；`save` 非空时先调用回调拿 SQL 并执行一次业务落库（失败即返回，不建实例）。
-3. 构造 `InstanceRecord`：状态 `Running`，变量取自 `vars`，记录创建时间。
-4. 按 **ID + Version + Description** 三键 `SaveTemplate`：把模板原始 YAML（`FlowTpl.Content`）随模板落盘，供重启恢复时解析回模板。
+3. 构造 `InstanceRecord`：状态 `Running`，变量取自 `vars`，写 `CreTime` 与 `UpTime`。
+4. 按 **ID + Version + Description** 三键查模板记录：不存在才 `SaveTemplate`（`FlowTpl` 的扁平记录，`spec` 为模板主体）；已存在直接复用，运行不改写模板。
 5. `SaveInstance` 把 `Running` 实例落库。
 6. 构造实例根 `ext.AsynCtx`（`WithInstanceTimeout`，默认 72h），把入参变量灌入 `global`；`runtime.Put` 登记运行态：`InstanceState` 持有实例记录、模板引用、根 `Async` 与一个 `done` 通道。
 7. 启动后台 goroutine：`defer st.Close()` 关闭 `done`；终态（非 `Suspended`）释放实例超时定时器；逐 Stage 调度，全程透传根 `Async`，各节点派生子 `AsynCtx`。
@@ -34,7 +34,9 @@ sequenceDiagram
         E->>C: 回调(in) 返回 (sql, args)
         E->>Store: BizStore.Run(sql, args)（失败即返回，不建实例）
     end
-    E->>Repo: SaveTemplate(三键, Content)
+    opt 模板尚未落库
+        E->>Repo: SaveTemplate(三键, spec)
+    end
     E->>Repo: SaveInstance(Running)
     E->>R: Put(id, State{record, tpl, done})
     E-->>C: 返回 instanceID（不等待编排）

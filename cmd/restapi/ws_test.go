@@ -145,8 +145,8 @@ func TestWssReplay(t *testing.T) {
 	defer ts.Close()
 
 	past := time.Now().Add(-1 * time.Hour)
-	s.audit.Record(&v1.Event{ID: "old-a", InstanceID: "inst-A", NodeID: "t1", Type: v1.EventNodeSucceeded, Timestamp: past})
-	s.audit.Record(&v1.Event{ID: "old-b", InstanceID: "inst-B", NodeID: "t1", Type: v1.EventNodeSucceeded, Timestamp: past})
+	s.audit.Record(&v1.Event{ID: "old-a", InstanceID: "inst-A", NodeID: "t1", Type: v1.EventNodeSucceeded, CreTime: past})
+	s.audit.Record(&v1.Event{ID: "old-b", InstanceID: "inst-B", NodeID: "t1", Type: v1.EventNodeSucceeded, CreTime: past})
 
 	since := past.Add(-time.Minute).Format(time.RFC3339)
 	conn := dial(t, ts, "instance=inst-A&since="+url.QueryEscape(since))
