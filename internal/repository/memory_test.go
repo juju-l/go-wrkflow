@@ -62,9 +62,57 @@ func TestInstanceSaveLoad(t *testing.T) {
 	if inst.TemplateID != "flow-a" {
 		t.Fatalf("template id mismatch: %s", inst.TemplateID)
 	}
+	if inst.CreTime.IsZero() {
+		t.Fatal("CreTime should be filled by repository")
+	}
 
 	if _, err := repo.LoadInstance("inst-x"); err != v1.ErrNotFound {
 		t.Fatalf("expected ErrNotFound, got %v", err)
+	}
+}
+
+// TestCreTimeOwnedByRepository 创建时间只在首次落库时补；更新时即使调用方传零值也保留原值。
+func TestCreTimeOwnedByRepository(t *testing.T) {
+	repo := NewMemory()
+	inst := newInstance("inst-1", "flow-a", "Running")
+	if err := repo.SaveInstance(inst); err != nil {
+		t.Fatalf("save instance: %v", err)
+	}
+	created := inst.CreTime
+	if created.IsZero() {
+		t.Fatal("instance CreTime not filled")
+	}
+
+	next := *inst
+	next.Status = "Succeeded"
+	next.CreTime = time.Time{}
+	if err := repo.SaveInstance(&next); err != nil {
+		t.Fatalf("update instance: %v", err)
+	}
+	if !next.CreTime.Equal(created) {
+		t.Fatalf("instance CreTime changed: %s -> %s", created, next.CreTime)
+	}
+
+	n := &v1.NodeRecord{InstanceID: "inst-1", ID: "n1", Status: v1.NodePending}
+	if err := repo.SaveNodeState(n); err != nil {
+		t.Fatalf("save node: %v", err)
+	}
+	nodeCreated := n.CreTime
+	if nodeCreated.IsZero() {
+		t.Fatal("node CreTime not filled")
+	}
+	nn := *n
+	nn.Status = v1.NodeSucceeded
+	nn.CreTime = time.Time{}
+	if err := repo.SaveNodeState(&nn); err != nil {
+		t.Fatalf("update node: %v", err)
+	}
+	nodes, err := repo.LoadNodeStates("inst-1")
+	if err != nil || len(nodes) != 1 {
+		t.Fatalf("load nodes: %v, %d", err, len(nodes))
+	}
+	if !nodes[0].CreTime.Equal(nodeCreated) {
+		t.Fatalf("node CreTime changed: %s -> %s", nodeCreated, nodes[0].CreTime)
 	}
 }
 

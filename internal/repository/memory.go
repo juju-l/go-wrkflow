@@ -124,8 +124,32 @@ func (m *MemoryRepository) SaveInstance(inst *v1.InstanceRecord) error {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if inst.CreTime.IsZero() {
+	// CreTime 由仓储负责：首次落库补当前时间，后续更新保留原值。
+	old, exists := m.instances[inst.ID]
+	if exists {
+		if old.CreTime.IsZero() {
+			old.CreTime = time.Now()
+		}
+		inst.CreTime = old.CreTime
+	} else if inst.CreTime.IsZero() {
 		inst.CreTime = time.Now()
+	}
+	// 整树落库时节点也走同一规则；已有节点按 ID 保留原创建时间。
+	for _, n := range inst.Nodes {
+		if n == nil {
+			continue
+		}
+		if exists {
+			for _, on := range old.Nodes {
+				if on != nil && on.ID == n.ID && !on.CreTime.IsZero() {
+					n.CreTime = on.CreTime
+					break
+				}
+			}
+		}
+		if n.CreTime.IsZero() {
+			n.CreTime = time.Now()
+		}
 	}
 	m.instances[inst.ID] = inst
 	return nil
@@ -205,18 +229,23 @@ func (m *MemoryRepository) SaveNodeState(node *v1.NodeRecord) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if node.CreTime.IsZero() {
-		node.CreTime = time.Now()
-	}
 	inst, ok := m.instances[node.InstanceID]
 	if !ok {
 		return v1.ErrNotFound
 	}
 	for i, n := range inst.Nodes {
 		if n.ID == node.ID {
+			// 节点创建时间同样由仓储守：更新时保留原值，即使调用方传了零值。
+			if n.CreTime.IsZero() {
+				n.CreTime = time.Now()
+			}
+			node.CreTime = n.CreTime
 			inst.Nodes[i] = node
 			return nil
 		}
+	}
+	if node.CreTime.IsZero() {
+		node.CreTime = time.Now()
 	}
 	inst.Nodes = append(inst.Nodes, node)
 	return nil
@@ -269,7 +298,7 @@ func (m *MemoryRepository) SaveEvent(evt *v1.Event) error {
 	return nil
 }
 
-// QueryEvents 按实例/操作人/时间窗过滤事件，按时间戳升序返回副本。
+// QueryEvents 按实例/操作人/时间窗过滤事件，按 CreTime 升序返回副本。
 func (m *MemoryRepository) QueryEvents(q v1.AuditQuery) ([]*v1.Event, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()

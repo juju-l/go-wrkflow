@@ -52,6 +52,13 @@ func (e *Engine) runStageOn(inst *v1.InstanceRecord, stage *v1.Stage, node *v1.N
 		e.runStep(inst, string(node.ID), step, child)
 	}
 
+	// 子上下文已到期/被取消时以它为准，避免任务失败先落的 "child node failed" 盖过超时语义。
+	if child.Err() != nil {
+		e.finishNode(node, v1.NodeFailed, nodeErrMsg(child))
+		e.saveNode(node)
+		e.publish(v1.EventNodeTimeout, inst.ID, node.ID, "", "", nil)
+		return
+	}
 	if nodeTimedOut(start, &stage.Ext) {
 		e.finishNode(node, v1.NodeFailed, "node timeout")
 		e.saveNode(node)
@@ -108,6 +115,12 @@ func (e *Engine) runStepOn(inst *v1.InstanceRecord, step *v1.Step, node *v1.Node
 		pre[tNode.ID] = tNode
 	}
 
+	if child.Err() != nil {
+		e.finishNode(node, v1.NodeFailed, nodeErrMsg(child))
+		e.saveNode(node)
+		e.publish(v1.EventNodeTimeout, inst.ID, node.ID, "", "", nil)
+		return
+	}
 	if nodeTimedOut(start, &step.Ext) {
 		e.finishNode(node, v1.NodeFailed, "node timeout")
 		e.saveNode(node)
@@ -272,7 +285,7 @@ func newNode(instID v1.InstanceID, parentID, id string, level v1.NodeLevel, inpu
 		Level:      level,
 		Status:     v1.NodePending,
 		Input:      input,
-		CreTime:    time.Now(),
+		// CreTime 留零，由仓储在首次 SaveNodeState 时补。
 	}
 }
 

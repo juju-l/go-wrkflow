@@ -48,6 +48,8 @@ const (
 	EventOpPause  EventType = "OpPause"
 )
 
+// Event 同时承担总线消息、WS 下行报文与审计存储行（events/<id>.json）；
+// 三种角色字段完全一致，保持单一结构，不拆分 EventRecord。
 type Event struct {
 	ID         string     `json:"id"`
 	Type       EventType  `json:"type"`

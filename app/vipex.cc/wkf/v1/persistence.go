@@ -2,6 +2,7 @@ package v1
 
 import "time"
 
+// InstanceRecord 实例运行态记录。CreTime 由仓储首次落库时补，UpTime / DlvTime 由引擎维护。
 type InstanceRecord struct {
 	ID              InstanceID     `json:"id"`
 	APIVersion      string         `json:"apiVersion"`
@@ -19,6 +20,7 @@ type InstanceRecord struct {
 	DlvTime time.Time      `json:"dlvTime"`
 }
 
+// NodeRecord 节点运行态记录。CreTime 由仓储首次落库补（SaveNodeState 或整树 SaveInstance），UpTime / DlvTime 由引擎维护。
 type NodeRecord struct {
 	InstanceID InstanceID `json:"instanceId"`
 	ID         NodeID     `json:"id"`

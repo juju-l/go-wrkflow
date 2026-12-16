@@ -54,6 +54,9 @@ func TestFileRepositoryReload(t *testing.T) {
 	if len(got.Nodes) != 1 || got.Nodes[0].Output["k"] != "v" {
 		t.Fatalf("nodes reload mismatch: %+v", got.Nodes)
 	}
+	if got.CreTime.IsZero() || got.Nodes[0].CreTime.IsZero() {
+		t.Fatalf("creTime should be filled on save: inst=%s node=%s", got.CreTime, got.Nodes[0].CreTime)
+	}
 
 	// 三键版本不匹配应返回 NotFound。
 	if _, err := reloaded.LoadTemplate("flow-a", "9.9.9", "下单流程"); err != v1.ErrNotFound {

@@ -14,9 +14,9 @@
 
 1. 校验模板非空且 `metadata.id/version/description` 三段齐备；`vars` 为实例入参变量表（nil 表示无外部变量）。
 2. 生成实例 ID（UUID v4，`util/id.New()`）；`save` 非空时先调用回调拿 SQL 并执行一次业务落库（失败即返回，不建实例）。
-3. 构造 `InstanceRecord`：状态 `Running`，变量取自 `vars`，写 `CreTime` 与 `UpTime`。
+3. 构造 `InstanceRecord`：状态 `Running`，变量取自 `vars`；`CreTime` 留零由 `SaveInstance` 补，`UpTime` 待首次落库后回填。
 4. 按 **ID + Version + Description** 三键查模板记录：不存在才 `SaveTemplate`（`FlowTpl` 的扁平记录，`spec` 为模板主体）；已存在直接复用，运行不改写模板。
-5. `SaveInstance` 把 `Running` 实例落库。
+5. `SaveInstance` 把 `Running` 实例落库：首次由仓储补 `CreTime`，再以同一时刻回填 `UpTime` 存一次，保证 `creTime <= upTime`。
 6. 构造实例根 `ext.AsynCtx`（`WithInstanceTimeout`，默认 72h），把入参变量灌入 `global`；`runtime.Put` 登记运行态：`InstanceState` 持有实例记录、模板引用、根 `Async` 与一个 `done` 通道。
 7. 启动后台 goroutine：`defer st.Close()` 关闭 `done`；终态（非 `Suspended`）释放实例超时定时器；逐 Stage 调度，全程透传根 `Async`，各节点派生子 `AsynCtx`。
 

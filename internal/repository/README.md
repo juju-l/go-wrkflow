@@ -115,6 +115,8 @@ CREATE INDEX idx_wkf_events_time     ON wkf_events (cre_time);
 
 `internal/repository/pgsql.go`（参考）：
 
+> 时间归属：`Save*` 必须由仓储保证 `CreTime` 非空——新建时零值补 `time.Now()`，更新时保留库中原值；`UpTime / DlvTime` 由引擎写入，仓储不改。
+
 ```go
 package repository
 
@@ -247,18 +249,22 @@ func (r *PgsqlRepository) SaveTemplate(tpl *v1.TemplateRecord) error {
 	if tpl == nil {
 		return errors.New("template record is nil")
 	}
-	m := toTemplateModel(tpl)
-	// 三键存在则更新，否则插入
-	var cnt int64
-	if err := r.db.Model(&templateModel{}).
-		Where("id = ? AND version = ? AND description = ?", m.ID, m.Version, m.Description).
-		Count(&cnt).Error; err != nil {
+	// CreTime 归仓储：更新保留原值，新建零值补当前时间。
+	var old templateModel
+	err := r.db.Where("id = ? AND version = ? AND description = ?", tpl.ID, tpl.Version, tpl.Description).
+		First(&old).Error
+	switch {
+	case err == nil:
+		tpl.CreTime = old.CreTime
+		return r.db.Save(toTemplateModel(tpl)).Error
+	case errors.Is(err, gorm.ErrRecordNotFound):
+		if tpl.CreTime.IsZero() {
+			tpl.CreTime = time.Now()
+		}
+		return r.db.Create(toTemplateModel(tpl)).Error
+	default:
 		return err
 	}
-	if cnt > 0 {
-		return r.db.Save(m).Error
-	}
-	return r.db.Create(m).Error
 }
 
 func (r *PgsqlRepository) LoadTemplate(id v1.TemplateID, version, description string) (*v1.TemplateRecord, error) {
@@ -305,6 +311,18 @@ func (r *PgsqlRepository) SaveInstance(inst *v1.InstanceRecord) error {
 		return errors.New("instance record is nil")
 	}
 	return r.db.Transaction(func(tx *gorm.DB) error {
+		if inst.CreTime.IsZero() {
+			var old instanceModel
+			err := tx.Select("cre_time").First(&old, "id = ?", inst.ID).Error
+			switch {
+			case err == nil:
+				inst.CreTime = old.CreTime
+			case errors.Is(err, gorm.ErrRecordNotFound):
+				inst.CreTime = time.Now()
+			default:
+				return err
+			}
+		}
 		m := toInstanceModel(inst)
 		if err := tx.Save(m).Error; err != nil {
 			return err
@@ -389,6 +407,18 @@ func (r *PgsqlRepository) SaveNodeState(node *v1.NodeRecord) error {
 		return errors.New("node record is nil")
 	}
 	return r.db.Transaction(func(tx *gorm.DB) error {
+		if node.CreTime.IsZero() {
+			var old nodeModel
+			err := tx.Select("cre_time").First(&old, "id = ?", node.ID).Error
+			switch {
+			case err == nil:
+				node.CreTime = old.CreTime
+			case errors.Is(err, gorm.ErrRecordNotFound):
+				node.CreTime = time.Now()
+			default:
+				return err
+			}
+		}
 		nm := toNodeModel(node)
 		var cnt int64
 		if err := tx.Model(&nodeModel{}).Where("id = ?", nm.ID).Count(&cnt).Error; err != nil {

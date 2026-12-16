@@ -132,6 +132,12 @@ func TestRunSuccess(t *testing.T) {
 	if detail.Status != v1.InstanceCompleted {
 		t.Fatalf("status mismatch: %s", detail.Status)
 	}
+	if detail.CreTime.IsZero() {
+		t.Fatal("instance creTime should be filled by repository")
+	}
+	if detail.UpTime.IsZero() || detail.CreTime.After(detail.UpTime) {
+		t.Fatalf("instance time order invalid: creTime=%s upTime=%s", detail.CreTime, detail.UpTime)
+	}
 	if len(detail.Nodes) != 3 {
 		t.Fatalf("node count mismatch: %d", len(detail.Nodes))
 	}

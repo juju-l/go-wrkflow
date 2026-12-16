@@ -128,8 +128,7 @@ func (e *Engine) Run(tpl *v1.FlowTpl, save v1.BizSaveFunc, vars map[string]any) 
 		Description:     tpl.Metadata.Description,
 		Status:          v1.InstanceRunning,
 		Vars:            vars,
-		CreTime:         now,
-		UpTime:          now,
+		// CreTime 留零，由仓储在首次落库时补，保证创建时间只有仓储一个来源。
 	}
 
 	// 模板只由「导入」或「首次运行」落库一次：已存在则直接复用记录里的 spec，
@@ -146,6 +145,9 @@ func (e *Engine) Run(tpl *v1.FlowTpl, save v1.BizSaveFunc, vars map[string]any) 
 	}
 
 	// 先落运行中实例并登记运行态，立即返回 ID；编排放后台 goroutine。
+	// 首次落库由仓储补 CreTime；创建即首次更新，UpTime 取同一时刻，避免创建晚于更新。
+	_ = e.repo.SaveInstance(inst)
+	inst.UpTime = inst.CreTime
 	_ = e.repo.SaveInstance(inst)
 	async := ext.WithTimeout(context.Background(), e.instanceTimeout)
 	for k, v := range vars {
