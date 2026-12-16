@@ -57,6 +57,43 @@ func main() {
 	}
 }
 
+// parseScopeArgs 解析“位置参数 + 可选 flag”混合的子命令参数。
+// 标准库 flag 遇到第一个非 flag 参数即停止，而本 CLI 的用法是 <id> [--node ...]，
+// 若直接 Parse，id 之后的 --node 会被当成位置参数忽略。这里先分离 flag 与位置
+// 参数，再交给 flag 解析，使 flag 位于 id 前后都能生效。
+func parseScopeArgs(fs *flag.FlagSet, args []string) []string {
+	var flagArgs, positional []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			positional = append(positional, args[i+1:]...)
+			break
+		}
+		if len(a) > 1 && a[0] == '-' && a != "-" {
+			flagArgs = append(flagArgs, a)
+			name := strings.TrimLeft(a, "-")
+			if strings.Contains(name, "=") {
+				continue
+			}
+			f := fs.Lookup(name)
+			if f == nil {
+				continue // 未知 flag 交给 Parse 报错
+			}
+			if bf, ok := f.Value.(interface{ IsBoolFlag() bool }); ok && bf.IsBoolFlag() {
+				continue
+			}
+			if i+1 < len(args) {
+				flagArgs = append(flagArgs, args[i+1])
+				i++
+			}
+			continue
+		}
+		positional = append(positional, a)
+	}
+	_ = fs.Parse(flagArgs)
+	return positional
+}
+
 // templates ls | templates get <id>
 func runTemplates(server string, args []string) error {
 	if len(args) < 1 {
@@ -174,12 +211,12 @@ func runResume(server string, args []string) error {
 	fs := flag.NewFlagSet("resume", flag.ExitOnError)
 	srv := registerServer(fs, server)
 	nodeID := fs.String("node", "", "node ID scope to resume (empty = instance root)")
-	_ = fs.Parse(args)
-	if len(fs.Args()) < 1 {
+	rest := parseScopeArgs(fs, args)
+	if len(rest) < 1 {
 		return fmt.Errorf("usage: resume <id> [--node <nodeId>]")
 	}
 	c := NewClient(*srv)
-	if err := c.Resume(fs.Arg(0), strings.TrimSpace(*nodeID)); err != nil {
+	if err := c.Resume(rest[0], strings.TrimSpace(*nodeID)); err != nil {
 		return err
 	}
 	fmt.Println("status=resumed")
@@ -192,12 +229,12 @@ func runPause(server string, args []string) error {
 	fs := flag.NewFlagSet("pause", flag.ExitOnError)
 	srv := registerServer(fs, server)
 	nodeID := fs.String("node", "", "node ID scope to pause (empty = instance root)")
-	_ = fs.Parse(args)
-	if len(fs.Args()) < 1 {
+	rest := parseScopeArgs(fs, args)
+	if len(rest) < 1 {
 		return fmt.Errorf("usage: pause <id> [--node <nodeId>]")
 	}
 	c := NewClient(*srv)
-	if err := c.Pause(fs.Arg(0), strings.TrimSpace(*nodeID)); err != nil {
+	if err := c.Pause(rest[0], strings.TrimSpace(*nodeID)); err != nil {
 		return err
 	}
 	fmt.Println("status=paused")
@@ -209,12 +246,12 @@ func runTerminate(server string, args []string) error {
 	fs := flag.NewFlagSet("terminate", flag.ExitOnError)
 	srv := registerServer(fs, server)
 	reason := fs.String("reason", "", "terminate reason")
-	_ = fs.Parse(args)
-	if len(fs.Args()) < 1 {
+	rest := parseScopeArgs(fs, args)
+	if len(rest) < 1 {
 		return fmt.Errorf("usage: terminate <id> [--reason ...]")
 	}
 	c := NewClient(*srv)
-	if err := c.Terminate(fs.Arg(0), *reason); err != nil {
+	if err := c.Terminate(rest[0], *reason); err != nil {
 		return err
 	}
 	fmt.Println("status=terminated")
