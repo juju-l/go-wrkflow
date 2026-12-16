@@ -22,7 +22,7 @@ func (e *Engine) runActionChain(node *v1.NodeRecord, ext *v1.Ext, async *ext.Asy
 	}
 
 	// Main Action
-	var mainRec *v1.ActRecord
+	var mainRec *v1.ActState
 	for i := range ext.Action {
 		act := &ext.Action[i]
 		mainRec = e.execAct(node, act, &ext.Retry, v1.ActMain, async)
@@ -46,9 +46,9 @@ func (e *Engine) runActionChain(node *v1.NodeRecord, ext *v1.Ext, async *ext.Asy
 	return v1.NodeSucceeded, ""
 }
 
-// execAct 执行单个动作，套动作级重试；超时/取消由节点子上下文承载，写入 ActRecord。
-func (e *Engine) execAct(node *v1.NodeRecord, act *v1.Act, retry *v1.Retry, kind v1.ActKind, async *ext.AsynCtx) *v1.ActRecord {
-	rec := &v1.ActRecord{
+// execAct 执行单个动作，套动作级重试；超时/取消由节点子上下文承载，写入 ActState。
+func (e *Engine) execAct(node *v1.NodeRecord, act *v1.Act, retry *v1.Retry, kind v1.ActKind, async *ext.AsynCtx) *v1.ActState {
+	rec := &v1.ActState{
 		Kind:    kind,
 		Name:    actName(act),
 		Input:   copyParams(act.Params),

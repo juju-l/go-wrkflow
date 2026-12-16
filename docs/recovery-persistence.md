@@ -31,10 +31,10 @@
 | `TemplateRecord` | `persistence.go` | 模板持久化记录：ID、APIVersion、Kind、Version、Description、模板主体 `Spec`、创建/更新/投递时间（`DlvTime` 恒为零） |
 | `InstanceRecord` | `persistence.go` | 实例记录：ID、模板三键、实例状态、实例根暂停位 `IsPause`、上下文变量 `Vars`、节点树 `Nodes`、终止原因、创建/更新/投递时间 |
 | `NodeRecord` | `persistence.go` | 节点记录：实例 ID、节点 ID、父节点 ID、层级、模板 ID、节点状态、暂停根标记 `IsPause`、是否已唤醒、输入/输出、动作树 `Acts`、重试次数、错误、耗时、三个时间字段 |
-| `ActRecord` | `persistence.go` | 动作记录：动作类别、名称、输入、输出、动作状态、错误、耗时、重试次数、三个时间字段（均由引擎写入） |
+| `ActState` | `persistence.go` | 动作运行态：动作类别、名称、输入、输出、动作状态、错误、耗时、重试次数、三个时间字段（均由引擎写入） |
 | `InstanceQuery` | `persistence.go` | 仓储查询条件：模板 ID、状态、关键字、分页页码与页长 |
 
-> Record 给仓储实现者（持久化/运行态出入参），可变；对外只读投影见 `view.go` 的 `Instance/Node/Act/Template View`，`Record → View` 映射由 internal 完成。
+> Record 给仓储实现者（持久化/运行态出入参），可变；对外只读投影见 `view.go` 的 `Instance/Node/Template View`。`ActState` 是叶子记录，`NodeView` 直接复制其值，不再单独投影。
 
 ## 4. 写入路径
 

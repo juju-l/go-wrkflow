@@ -20,12 +20,12 @@ go-wrkflow/
 │   │   ├── contract.go      行为契约：Engine / Executor / Registry / Subscription / Repository
 │   │   ├── cross.go         横切抽象：EventBus / Event / AuditLogger / Logger / 事件常量 / 错误变量
 │   │   ├── model.go         领域模型：FlowTpl/Stage/Step/Task/Ext/Retry/Meta/Act/Output + 标识符 + 状态枚举
-│   │   ├── persistence.go    记录结构与查询：InstanceRecord/NodeRecord/ActRecord/TemplateRecord/InstanceQuery
+│   │   ├── persistence.go    记录结构与查询：InstanceRecord/NodeRecord/ActState/TemplateRecord/InstanceQuery
 │   │   ├── executor.go       执行器骨架：FuncExecutor / WrapInterrupt 与入口中断检查
 │   │   ├── biz_save.go       派发前业务落库回调 BizSaveFunc
 │   │   ├── biz_store.go      业务数据 SQL 执行口 BizStore + SQLResult
 │   │   ├── auth_store.go     认证数据 SQL 执行口 AuthStore
-│   │   └── view.go          只读投影：Instance/Node/Act/Template View + PageQuery/PageResult
+│   │   └── view.go          只读投影：Instance/Node/Template View + PageQuery/PageResult
 ├── internal/
 │   ├── parser/        模板解析与校验
 │   ├── executor/      执行器注册表

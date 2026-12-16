@@ -65,9 +65,13 @@ func projectNode(n *v1.NodeRecord, paused bool) v1.NodeView {
 	if n == nil {
 		return v1.NodeView{}
 	}
-	acts := make([]v1.ActView, 0, len(n.Acts))
+	acts := make([]v1.ActState, 0, len(n.Acts))
 	for _, a := range n.Acts {
-		acts = append(acts, projectAct(a))
+		if a == nil {
+			acts = append(acts, v1.ActState{})
+			continue
+		}
+		acts = append(acts, *a)
 	}
 	return v1.NodeView{
 		ID:       n.ID,
@@ -80,20 +84,5 @@ func projectNode(n *v1.NodeRecord, paused bool) v1.NodeView {
 		Err:      n.Err,
 		CostMS:   n.CostMS,
 		Acts:     acts,
-	}
-}
-
-func projectAct(a *v1.ActRecord) v1.ActView {
-	if a == nil {
-		return v1.ActView{}
-	}
-	return v1.ActView{
-		Kind:   a.Kind,
-		Name:   a.Name,
-		Status: a.Status,
-		Input:  a.Input,
-		Output: a.Output,
-		Err:    a.Err,
-		CostMS: a.CostMS,
 	}
 }

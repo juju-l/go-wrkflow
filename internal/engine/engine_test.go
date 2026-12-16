@@ -151,6 +151,10 @@ func TestRunSuccess(t *testing.T) {
 	if len(node.Acts) != 1 || node.Acts[0].Name != "validate" || node.Acts[0].Status != v1.ActSucceeded {
 		t.Fatalf("act record mismatch: %+v", node.Acts)
 	}
+	act := node.Acts[0]
+	if act.CreTime.IsZero() || act.UpTime.IsZero() || act.DlvTime.IsZero() {
+		t.Fatalf("act times should be projected without trimming: %+v", act)
+	}
 	if node.CostMS <= 0 {
 		t.Fatalf("terminal node costMs should be filled, got %d", node.CostMS)
 	}

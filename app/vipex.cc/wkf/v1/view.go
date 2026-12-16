@@ -31,21 +31,11 @@ type NodeView struct {
 	Status   NodeStatus `json:"status"`
 	IsResume bool       `json:"isResume"`
 	// IsPause 有效暂停态：自身为暂停根或任一祖先为暂停根。
-	IsPause bool      `json:"isPause"`
-	Output  Output    `json:"output"`
-	Err     string    `json:"err"`
-	CostMS  int64     `json:"costMs"`
-	Acts    []ActView `json:"acts"`
-}
-
-type ActView struct {
-	Kind   ActKind        `json:"kind"`
-	Name   ActionName     `json:"name"`
-	Status ActStatus      `json:"status"`
-	Input  map[string]any `json:"input"`
-	Output Output         `json:"output"`
-	Err    string         `json:"err"`
-	CostMS int64          `json:"costMs"`
+	IsPause bool       `json:"isPause"`
+	Output  Output     `json:"output"`
+	Err     string     `json:"err"`
+	CostMS  int64      `json:"costMs"`
+	Acts    []ActState `json:"acts"`
 }
 
 // TemplateView 模板列表项：只含标识与创建时间，不带模板主体。

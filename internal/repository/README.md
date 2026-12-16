@@ -636,12 +636,12 @@ func toNodeRecord(m *nodeModel) *v1.NodeRecord {
 		DlvTime:    m.DlvTime,
 	}
 	for _, a := range m.Acts {
-		n.Acts = append(n.Acts, toActRecord(a))
+		n.Acts = append(n.Acts, toActState(a))
 	}
 	return n
 }
 
-func toActModel(a *v1.ActRecord) *actModel {
+func toActModel(a *v1.ActState) *actModel {
 	return &actModel{
 		InstanceID: "", // 由节点/实例回填
 		NodeID:     "",
@@ -659,8 +659,8 @@ func toActModel(a *v1.ActRecord) *actModel {
 	}
 }
 
-func toActRecord(m *actModel) *v1.ActRecord {
-	return &v1.ActRecord{
+func toActState(m *actModel) *v1.ActState {
+	return &v1.ActState{
 		Kind:       v1.ActKind(m.Kind),
 		Name:       v1.ActionName(m.Name),
 		Input:      unmarshalMap(m.Input),

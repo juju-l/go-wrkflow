@@ -31,7 +31,7 @@ cli terminate <id> [--reason ...]                 # 终止实例
 
 ## 轮询行为
 
-`templates get` 输出 `id/apiVersion/version/description` 抬头，随后把模板的 `spec` 渲染为 YAML（模板不再保存原文，命令也不再打印 content）。
+`templates ls` 每行输出 `id/kind/version/description/creTime`；`templates get` 输出 `id/apiVersion/kind/version/description` 抬头，随后把模板的 `spec` 渲染为 YAML（模板不再保存原文，命令也不再打印 content）。
 
 `run` 创建实例后默认轮询实例详情：间隔 1s，仅打印状态发生变化的节点行；进入终态（Completed / Failed / Terminated / Suspended）后输出完整详情树。`--timeout` 控制最大等待时长，超时返回错误；`--no-wait` 只创建并返回实例 ID，不轮询。
 

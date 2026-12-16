@@ -95,7 +95,7 @@ internal/engine/
 ├── engine.go      入口、依赖装配、v1.Engine 实现、Recover / Cancel / WaitInstance
 ├── pause.go       Pause / Resume 子树作用域控制、isPause 落盘与级联放行
 ├── runner.go      stage / step / task 层级调度与节点超时判定
-├── action.go      动作执行、Retry / Timeout、ActRecord 写入
+├── action.go      动作执行、Retry / Timeout、ActState 写入
 ├── machine.go     状态迁移校验与推进
 ├── projector.go   Record → View 只读投影
 └── event.go       事件发布、Resume 双发 OpResume
@@ -107,7 +107,7 @@ internal/engine/
 |---|---|---|
 | 实例终结/挂起/恢复/终止 | Completed / Failed / Terminated / Suspended / Resumed（启动**不发** Started；InstanceTimeout 预留未发布） | InstanceRecord |
 | 节点状态变更 | NodePending / WaitingDepends / Running / Succeeded / Failed / Skipped / Suspended / Resumed / Timeout / NodePaused / NodeReleased | NodeRecord |
-| 动作执行 | ActStarted / Succeeded / Failed / Skipped（ActTimeout 预留未发布，超时失败走 ActFailed；带 ActKind） | ActRecord |
+| 动作执行 | ActStarted / Succeeded / Failed / Skipped（ActTimeout 预留未发布，超时失败走 ActFailed；带 ActKind） | ActState |
 | 唤醒 / 暂停操作 | 执行事件（NodeResumed / NodePaused / NodeReleased）+ `OpResume` / `OpPause` 审计事件**双发** | 审计记录 |
 | 系统 | SystemStarted / Stopped / Unknown | — |
 

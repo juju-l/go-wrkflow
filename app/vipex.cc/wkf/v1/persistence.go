@@ -33,7 +33,7 @@ type NodeRecord struct {
 	IsPause    bool           `json:"isPause"`
 	Input      map[string]any `json:"input"`
 	Output     Output         `json:"output"`
-	Acts       []*ActRecord   `json:"acts"`
+	Acts       []*ActState    `json:"acts"`
 	RetryCount int            `json:"retryCount"`
 	Err        string         `json:"err"`
 	CostMS     int64          `json:"costMs"`
@@ -42,7 +42,9 @@ type NodeRecord struct {
 	DlvTime    time.Time      `json:"dlvTime"`
 }
 
-type ActRecord struct {
+// ActState 动作运行态：由引擎写入并随节点落盘，同时直接作为对外投影，
+// 不再维护独立的 ActView；存储字段即详情字段。
+type ActState struct {
 	Kind       ActKind        `json:"kind"`
 	Name       ActionName     `json:"name"`
 	Input      map[string]any `json:"input"`

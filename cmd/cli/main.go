@@ -75,7 +75,7 @@ func runTemplates(server string, args []string) error {
 			return err
 		}
 		for _, t := range list {
-			fmt.Printf("id=%s version=%s description=%s creTime=%s\n", t.ID, t.Version, t.Description, t.CreTime.Format(time.RFC3339))
+			fmt.Printf("id=%s kind=%s version=%s description=%s creTime=%s\n", t.ID, t.Kind, t.Version, t.Description, t.CreTime.Format(time.RFC3339))
 		}
 		return nil
 	case "get":
@@ -90,7 +90,7 @@ func runTemplates(server string, args []string) error {
 		if err != nil {
 			return err
 		}
-		fmt.Printf("id=%s apiVersion=%s version=%s description=%s\nspec:\n%s\n", d.ID, d.APIVersion, d.Version, d.Description, spec)
+		fmt.Printf("id=%s apiVersion=%s kind=%s version=%s description=%s\nspec:\n%s\n", d.ID, d.APIVersion, d.Kind, d.Version, d.Description, spec)
 		return nil
 	}
 	return fmt.Errorf("unknown templates subcommand: %s", sub)

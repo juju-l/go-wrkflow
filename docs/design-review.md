@@ -25,12 +25,12 @@ app/vipex.cc/wkf/v1/   单包文件级拆分（不含实现）
   contract.go      行为契约：Engine/Executor/Registry/Subscription/Repository
   cross.go         横切抽象：EventBus/Event/AuditLogger/Logger/事件常量/错误变量
   model.go         领域模型：FlowTpl/Stage/Step/Task/Ext/Retry/Meta/Act/Output + 标识符 + 状态枚举
-  persistence.go   记录结构与查询：InstanceRecord/NodeRecord/ActRecord/TemplateRecord/InstanceQuery
+  persistence.go   记录结构与查询：InstanceRecord/NodeRecord/ActState/TemplateRecord/InstanceQuery
   executor.go      执行器骨架：FuncExecutor / WrapInterrupt 入口中断检查
   biz_save.go      派发前业务落库回调 BizSaveFunc
   biz_store.go     业务数据 SQL 执行口 BizStore + SQLResult
   auth_store.go    认证数据 SQL 执行口 AuthStore
-  view.go          只读投影：Instance/Node/Act/Template View + PageQuery/PageResult
+  view.go          只读投影：Instance/Node/Template View + PageQuery/PageResult
 internal/
   parser/      模板解析与校验
   executor/    执行器注册表
@@ -65,8 +65,10 @@ cmd/restapi|cli|wss/  服务端(restapi，内置 sleep 演示执行器)与客户
 | 层 | 代表结构 | 切片元素 | 选型理由 |
 | --- | --- | --- | --- |
 | 模板模型（输入反序列化） | `FlowTpl / Stage / Step / Task / Act` | 值（`[]Stage`、`[]Act`、`[]string`…） | 模板由服务端配置目录加载，运行期不可变；值类型拷贝语义简单，避免共享指针带来的误修改困惑 |
-| Record（运行态可变共享） | `InstanceRecord / NodeRecord / ActRecord` | 指针（`[]*NodeRecord`、`[]*ActRecord`） | 承载原地更新与仓储句柄；若值化会产生副本，导致后台编排、查询与仓储视图之间状态不一致 |
-| View（只读投影） | `InstanceDetailView / NodeView / ActView / InstanceView` | 值（`[]NodeView`、`[]ActView`、`[]InstanceView`） | 只读快照，元素为值；详情/分页本体仍保留指针（`*InstanceDetailView`、`*TemplateDetailView`、`*PageResult`），避免整表大对象拷贝 |
+| Record（运行态可变共享） | `InstanceRecord / NodeRecord / ActState` | 指针（`[]*NodeRecord`、`[]*ActState`） | 承载原地更新与仓储句柄；若值化会产生副本，导致后台编排、查询与仓储视图之间状态不一致 |
+| View（只读投影） | `InstanceDetailView / NodeView / InstanceView` | 值（`[]NodeView`、`[]ActState`、`[]InstanceView`） | 只读快照，元素为值；详情/分页本体仍保留指针（`*InstanceDetailView`、`*TemplateDetailView`、`*PageResult`），避免整表大对象拷贝 |
+
+`ActState` 是叶子记录：`NodeRecord` 用指针持有，`NodeView` 直接复制其值，不再单独定义 ActView；因此它同时出现在 Record 与 View 两行。
 
 说明：Record 层现存的指针共享并发隐患（见 [4.1](#41-当前实现模型)）与切片元素选型是两件事，指针切片本身不引入新的竞态；反之把 Record 改为值切片会加剧副本不一致。后续若加固 Record 并发，应走"仓储保存时拷贝记录 + 实例记录加锁"路径，而非值化切片。
 
