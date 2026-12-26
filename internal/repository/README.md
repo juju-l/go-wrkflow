@@ -838,11 +838,12 @@ eng := engine.New(engine.WithBizStore(store), engine.WithAuthStore(store))
 
 | 表 | 目录 | 文件名 | 支持的操作 |
 | --- | --- | --- | --- |
-| `biz` / `bizs` | `<data>/bizs` | `<id>.json` | 仅 `INSERT`（一条语句一个文件，按 `id` 覆盖写） |
+| `biz` / `bizs` | `<data>/bizs` | `<id>.json` | `INSERT`（一条语句一个文件，按 `id` 覆盖写）；模糊查询 `SELECT <cols> FROM biz WHERE name ILIKE $1` |
 | `auth` / `auths` | `<data>/auths` | `<id>.json` | 等值查询：`SELECT id FROM auth WHERE name = $1`；写入返回 `v1.ErrNotImplemented` |
 
 - 只解析 `INSERT INTO <tbl> (cols) VALUES ($1,$2,...)` 与 `SELECT <cols|*> FROM <tbl> [WHERE c1 = $1 AND c2 = 'x']`；取值支持 `$n`、`NULL`、布尔、单引号字符串（`''` 转义）、数字；
-- 查询逐条读 JSON 过滤，列按 SQL 顺序投影（`*` 按字典序），查不到返回空结果而非错误；`WHERE` 只支持 `=` 与 `AND`，其余操作符报错；
+- 查询逐条读 JSON 过滤，列按 SQL 顺序投影（`*` 按字典序），查不到返回空结果而非错误；`WHERE` 支持 `=`、`ILIKE` 与 `AND`，其余操作符报错；
+- `ILIKE` 大小写不敏感，但只解释模式**首尾**的 `%`（前缀 / 后缀 / 包含 / 全等四种），`_` 与中间的 `%` 一律按字面字符比较；模式剥掉首尾 `%` 后为空即“命中全部”（等价于不过滤）。`ORDER BY` / `LIMIT` / `OFFSET` 不解析，由调用方在内存完成排序与截断——与 PostgreSQL 的完整 `ILIKE` 语义存在差异，切库前需复核调用方 SQL；
 - 不支持 `UPDATE/DELETE/JOIN/聚合/now()`，遇到即报错；时间由回调通过 `args` 传入（UTC RFC3339 序列化）；
 - 文件按 SQL 列顺序序列化，写入走「临时文件 + rename」原子替换，进程内加锁；
 - `SeedAdminAuth` 幂等：`auths` 下已存在 `name=admin` 的记录就跳过，内容为 `id/name/creTime/upTime/dlvTime(null)`，文件名即 `id`。

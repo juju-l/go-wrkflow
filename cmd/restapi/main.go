@@ -79,6 +79,8 @@ func main() {
 	api.HandleFunc("GET /api/v1/instances/{id}", getInstance(e))
 	// 业务名反查：只查 biz 记录，不进入实例视图，保持状态机对业务字段零侵入。
 	api.HandleFunc("GET /api/v1/instances/{id}/name", instanceName(e))
+	// 业务名搜索：右栏业务面板按 name 模糊查询 biz 记录，点击结果只在中间流程区回显。
+	api.HandleFunc("GET /api/v1/bizs", listBizs(e))
 	// 控制面
 	api.HandleFunc("POST /api/v1/instances/{id}/resume", resumeInstance(e))
 	api.HandleFunc("POST /api/v1/instances/{id}/pause", pauseInstance(e))

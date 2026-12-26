@@ -86,19 +86,44 @@
       border-radius: 12px;
       min-height: 0;
       padding: 12px;
+      box-sizing: border-box;
     }
-    /* 左栏创建实例：窄于右栏；右栏留空占位、稍宽。 */
-    .side-left { flex: 0 0 156px; }
-    .side-right { flex: 0 0 200px; }
+    /* 三栏按基准比例 15.5% / 63% / 21.5% 分配，间距固定 12px（两条共 24px），
+       按比例从各栏扣除 4 / 16 / 4px，窗口缩放时比例不变、间距宽度也不变。 */
+    .side-left { flex: 0 0 calc(15.5% - 4px); min-width: 0; }
+    .side-right { flex: 0 0 calc(21.5% - 4px); min-width: 0; display: flex; flex-direction: column; min-height: 0; }
     .side-left .field { margin-bottom: 10px; }
     .side-left input { width: 100%; }
     .side-left button { width: 100%; }
+    /* 右栏业务搜索：标题与搜索框固定，列表独立滚动，恢复按钮钉在面板底部。 */
+    .side-right .panel-title { margin-bottom: 8px; }
+    .biz-search { width: 100%; box-sizing: border-box; }
+    .biz-meta { font-size: 11px; color: var(--muted); margin-top: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .biz-list {
+      flex: 1 1 auto; min-height: 0; min-width: 0; margin-top: 8px;
+      overflow-y: auto; display: flex; flex-direction: column; gap: 4px;
+      padding-right: 2px;
+    }
+    .biz-item {
+      flex: 0 0 auto; min-width: 0; max-width: 100%;
+      padding: 4px 7px; border: 1px solid var(--border); border-radius: 6px;
+      background: #f7f8fa; font-size: 12px; cursor: pointer;
+      white-space: nowrap; overflow: hidden;
+    }
+    .biz-item:hover { border-color: var(--accent); }
+    .biz-item.active { border-color: var(--accent); background: #e8f0fe; color: var(--accent); }
+    .biz-item.disabled { cursor: default; color: var(--muted); }
+    .biz-empty { font-size: 11px; color: var(--muted); padding: 6px 0; line-height: 1.5; }
+    .biz-resume { flex: 0 0 auto; width: 100%; margin-top: 8px; }
+    .biz-resume[disabled] { background: #eef1f5; color: var(--muted); cursor: default; }
     .panel {
       background: var(--card);
       border: 1px solid var(--border);
       border-radius: 12px;
-      flex: 1 1 0;
+      flex: 0 0 calc(63% - 16px);
+      min-width: 0;
       min-height: 0;
+      box-sizing: border-box;
       display: flex;
       flex-direction: column;
       padding: 12px 14px;
@@ -277,7 +302,13 @@
       </div>
     </div>
 
-    <div class="side side-right"></div>
+    <div class="side side-right">
+      <div class="panel-title">业务搜索</div>
+      <input id="bizSearch" class="biz-search" placeholder="按名称模糊搜索" />
+      <div id="bizMeta" class="biz-meta"></div>
+      <div id="bizList" class="biz-list"><div class="biz-empty">输入关键字搜索业务名称</div></div>
+      <button id="bizResume" class="biz-resume" disabled>恢复</button>
+    </div>
   </div>
 
   <div class="tabs">
@@ -391,6 +422,7 @@
     }
 
     async function fetchInstanceList() {
+      if (biz.frozen) return; // 预览冻结期间不刷新实例列表、Tab 与中间区
       const host = $("host").value.trim();
       const data = await fetchJSON(`http://${host}/api/v1/instances?page=1&size=100`);
       instances = (data.list || []).filter((i) => i.status === "Running" || i.status === "Suspended");
@@ -423,11 +455,154 @@
     }
 
     function scheduleRefresh(instanceId) {
+      if (biz.frozen) return; // 事件驱动刷新暂停：连接与事件计数不受影响
       if (refreshTimer) clearTimeout(refreshTimer);
       refreshTimer = setTimeout(() => {
         if (instanceId) fetchDetail(instanceId).catch(() => {});
         fetchInstanceList().catch(() => {});
       }, 300);
+    }
+
+    // ---- 右栏业务搜索：预览冻结与恢复 ----
+    // 三种状态：未搜索（列表空、只有提示）/ 搜索结果 / 预览冻结（点条目后中间区定格、事件驱动刷新暂停）。
+    // 恢复按钮常驻右栏页脚（在列表滚动区之外），位置不随列表条数与长短变化；未冻结时置灰。
+    const biz = { rows: [], total: 0, seq: 0, timer: null, frozen: false, preview: "" };
+    const bizCtx = document.createElement("canvas").getContext("2d");
+    const BIZ_FALLBACK_CHARS = 26; // 面板未布局（宽度为 0）时的兜底保留字符数
+
+    // fitName 按可用像素宽度做“中间省略”：保留首尾、中间一个 …，中英文混排都按渲染宽度收窄，
+    // 避免定长截断后被 CSS 裁掉尾巴；按码点切分不切半个字符，完整名称由调用方挂到 title。
+    function fitName(el, text) {
+      const chars = Array.from(text || "");
+      if (chars.length <= 1) return text;
+      const style = getComputedStyle(el);
+      const width = el.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - 2;
+      const clip = (keep) => {
+        const head = Math.ceil((keep - 1) / 2);
+        const tail = keep - 1 - head;
+        return chars.slice(0, head).join("") + "…" + (tail > 0 ? chars.slice(-tail).join("") : "");
+      };
+      if (width <= 0) return chars.length <= BIZ_FALLBACK_CHARS ? text : clip(BIZ_FALLBACK_CHARS);
+      bizCtx.font = `${style.fontSize} ${style.fontFamily}`;
+      if (bizCtx.measureText(text).width <= width) return text;
+      let lo = 2, hi = chars.length - 1, best = 2;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (bizCtx.measureText(clip(mid)).width <= width) { best = mid; lo = mid + 1; } else { hi = mid - 1; }
+      }
+      return clip(best);
+    }
+
+    function toggleResume() { $("bizResume").disabled = !biz.frozen; }
+
+    // loadBizs 只查当前关键字：空关键字不发请求，直接回到“未搜索”的空白态；
+    // seq 单调递增，只认最后一次请求的响应，避免打字过程中旧响应覆盖新结果。
+    async function loadBizs() {
+      const keyword = $("bizSearch").value.trim();
+      const seq = ++biz.seq;
+      const host = $("host").value.trim();
+      if (!keyword || !host) {
+        biz.rows = [];
+        biz.total = 0;
+        paintBizs();
+        return;
+      }
+      try {
+        const data = await fetchJSON(`http://${host}/api/v1/bizs?name=${encodeURIComponent(keyword)}&limit=50`);
+        if (seq !== biz.seq) return;
+        biz.rows = data.list || [];
+        biz.total = data.total || 0;
+        paintBizs();
+      } catch (e) {
+        if (seq !== biz.seq) return;
+        biz.rows = [];
+        biz.total = 0;
+        paintBizs(`搜索失败：${e.message}`);
+      }
+    }
+
+    // paintBizs 重绘列表：未搜索只留提示；超长名称走中间省略、title 保留完整值；
+    // 冻结时在 meta 上标注，避免误以为流程卡住。
+    function paintBizs(errText) {
+      const list = $("bizList");
+      const meta = $("bizMeta");
+      const empty = (text) => {
+        const el = document.createElement("div");
+        el.className = "biz-empty";
+        el.textContent = text;
+        return el;
+      };
+      list.innerHTML = "";
+      if (errText) {
+        meta.textContent = "";
+        list.appendChild(empty(errText));
+        return;
+      }
+      if (!$("bizSearch").value.trim()) {
+        meta.textContent = "";
+        list.appendChild(empty("输入关键字搜索业务名称"));
+        return;
+      }
+      const shown = biz.rows.length;
+      let text = biz.total > shown ? `命中 ${biz.total} 条，显示前 ${shown} 条` : `命中 ${biz.total} 条`;
+      if (biz.frozen) text += " · 预览中，自动刷新已暂停";
+      meta.textContent = text;
+      if (shown === 0) {
+        list.appendChild(empty("无匹配记录"));
+        return;
+      }
+      const items = biz.rows.map((row) => {
+        const full = row.name || row.id || "-";
+        const item = document.createElement("div");
+        item.className = "biz-item"
+          + (row.instanceId ? "" : " disabled")
+          + (row.instanceId && row.instanceId === biz.preview ? " active" : "");
+        item.textContent = full;                       // 先按原值布局，宽度确定后再收窄
+        item.title = row.instanceId ? full : `${full}（无关联实例）`;
+        item.onclick = () => previewItem(row);
+        return item;
+      });
+      items.forEach((it) => list.appendChild(it));
+      items.forEach((it, i) => {
+        const fitted = fitName(it, biz.rows[i].name || biz.rows[i].id || "-");
+        if (fitted !== it.textContent) it.textContent = fitted;
+      });
+    }
+
+    // previewItem 点条目：只在中间流程区回显，冻结事件驱动刷新；
+    // 顶部实例输入框、单/全量模式与底部 Tab 一律不动。
+    async function previewItem(row) {
+      if (!row.instanceId) { opMsg("该业务记录没有关联实例", false); return; }
+      biz.frozen = true;
+      biz.preview = row.instanceId;
+      toggleResume();
+      paintBizs();
+      try {
+        await fetchDetail(row.instanceId);
+      } catch (e) {
+        opMsg(`关联实例不存在：${row.instanceId}`, false);
+      }
+    }
+
+    // unfreeze 解除冻结但保留搜索结果，供用户主动操作（点 Tab、创建实例）时调用。
+    function unfreeze() {
+      if (!biz.frozen) return;
+      biz.frozen = false;
+      biz.preview = "";
+      toggleResume();
+      paintBizs();
+    }
+
+    // resumeLive 恢复按钮：解冻 + 清空关键字与列表（回到未搜索）+ 全量重拉实例与详情。
+    function resumeLive() {
+      biz.frozen = false;
+      biz.preview = "";
+      biz.rows = [];
+      biz.total = 0;
+      $("bizSearch").value = "";
+      toggleResume();
+      paintBizs();
+      fetchInstanceList().catch(() => {});
     }
 
     // ---- 底部 Tab 渲染 ----
@@ -465,6 +640,7 @@
     }
 
     async function selectInstance(id) {
+      unfreeze(); // 手动切换实例视为主动操作，解除预览冻结
       activeInstance = id;
       $("instance").value = id;
       setMode();
@@ -656,7 +832,8 @@
     // togglePause 对节点作用域执行暂停/恢复，失败时给出原因并保留原状。
     async function togglePause(node, btn) {
       const host = $("host").value.trim();
-      const instId = activeInstance || $("instance").value.trim();
+      // 冻结期内的节点操作属于“预览中的实例”，优先作用于预览目标。
+      const instId = (biz.frozen && biz.preview) || activeInstance || $("instance").value.trim();
       if (!host || !instId || !node.id) return;
       const releasing = !!node.isPause;
       btn.disabled = true;
@@ -822,6 +999,11 @@
 
     async function connect() {
       if (ws) ws.close();
+      unfreeze();
+      $("bizSearch").value = "";
+      biz.rows = [];
+      biz.total = 0;
+      paintBizs();
       setMode();
       const url = buildURL();
       ws = new WebSocket(url);
@@ -845,7 +1027,11 @@
         } catch (e) { /* 忽略解析失败帧 */ }
       };
       ws.onerror = () => { $("dot").className = "dot off"; $("statusText").textContent = "连接错误"; };
-      ws.onclose = () => { $("dot").className = "dot off"; $("statusText").textContent = "已断开"; ws = null; };
+      ws.onclose = () => {
+        $("dot").className = "dot off";
+        $("statusText").textContent = "已断开";
+        ws = null;
+      };
     }
 
     function disconnect() { if (ws) ws.close(); }
@@ -866,6 +1052,7 @@
         });
         const data = await resp.json();
         if (data.instanceId) {
+          unfreeze(); // 主动创建实例同样解除预览冻结
           $("instance").value = data.instanceId;
           activeInstance = data.instanceId;
           setMode();
@@ -874,8 +1061,22 @@
       } catch (e) { /* 忽略 */ }
     };
 
+    // 搜索框：输入 debounce 300ms，回车立即查。
+    $("bizSearch").addEventListener("input", () => {
+      if (biz.timer) clearTimeout(biz.timer);
+      biz.timer = setTimeout(() => { loadBizs().catch(() => {}); }, 300);
+    });
+    $("bizSearch").addEventListener("keydown", (ev) => {
+      if (ev.key !== "Enter") return;
+      if (biz.timer) clearTimeout(biz.timer);
+      loadBizs().catch(() => {});
+    });
+    $("bizResume").onclick = resumeLive;
+
     renderLegend();
     setMode();
+    paintBizs();
+    toggleResume();
   </script>
 </body>
 </html>

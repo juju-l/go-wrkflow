@@ -217,6 +217,7 @@ go run ./cmd/restapi -addr :8080 -config ./config
   - `GET /api/v1/templates`、`GET /api/v1/templates/{id}`：详情为扁平记录结构（含完整 `spec`），不再单独返回 `stages` 骨架
   - `GET /api/v1/instances?page=1&size=10`、`GET /api/v1/instances/{id}`
   - `GET /api/v1/instances/{id}/name`：用实例 ID 反查 `biz.name`，无记录返回 200 + 空串（实例视图不含 name）
+  - `GET /api/v1/bizs?name=&limit=`：业务名模糊搜索（存储侧 `WHERE name ILIKE $1`），返回 `{list,total,limit}`；`limit` 缺省 50、上限 200，`creTime` 倒序（不复用实例分页语义）
   - 控制面：`POST /api/v1/instances/{id}/resume`、`/pause`（body `{"nodeId":"..."}`，省略即实例根，传 Stage/Step/Task 则作用于该节点及全部后代）、`/terminate`（body `{"reason":"..."}`）。
 - WS 推送面：`GET /ws/events?instance=<ID>&node=<ID>&type=<Type[,Type]>&since=<RFC3339>`。
 - CLI 协议面：`GET /cli` + `Upgrade: cli/v1`，升级后按帧一问一答，服务端复用 REST 同一套 mux（详见 `cmd/restapi/README.md`）。
@@ -254,6 +255,8 @@ go run ./cmd/wss -addr :8081
 浏览器打开 `http://localhost:8081/`，页面作为 WS 客户端连接 restapi `:8080` 的 `/ws/events`，实时展示时间、主机、节点、动作与载荷；也可在页面填模板 ID，经 REST 在服务端创建实例。CLI / WSS 均为客户端，须先启动 restapi。
 
 页面底部的进行中实例 tab 显示 **biz.name**（业务名，约定全局唯一），取不到时回退实例 ID，完整 ID 挂在 `title` 悬浮提示。名称由页面按 tab 实时调用 `GET /api/v1/instances/{id}/name` 反查（客户端侧缓存，仅本次会话），实例视图与引擎都不持有该字段，保持状态机对业务字段零依赖。
+
+三栏按 **15.5% / 63% / 21.5%** 分配（间距固定 12px，写作 `calc(15.5% - 4px)` / `calc(63% - 16px)` / `calc(21.5% - 4px)`）。右栏为业务面板：按 `biz.name` 模糊搜索（`GET /api/v1/bizs`），结果在栏内独立滚动、超长名称按像素宽度中间省略（`title` 保留完整值）；点击条目**只在**中栏回显流程并进入预览冻结（连接与事件计数照常，仅暂停事件驱动的界面刷新），右栏页脚常驻「恢复」按钮，点击后解冻并清空列表回到未搜索态。
 
 ## 落地状态
 
@@ -468,6 +471,8 @@ cnt, err := bizStore.Run(ctx, "SELECT count(*) AS n FROM biz_order WHERE status=
 | 事务缺失 | 单次调用即单语句原子；`BEGIN…COMMIT` 字符串在连接池下不可靠 | 多语句事务封装为数据库函数，一次 `SELECT biz.xxx($1,$2)` 调用；确需 Go 侧事务再扩展 `Tx(fn)` |
 | DDL 与误操作 | `Run` 可执行 `DROP/TRUNCATE/GRANT` | 只读场景用只读账号；生产建议在调用侧做语句前缀白名单（`SELECT/INSERT/UPDATE/DELETE/WITH`），DDL 走独立迁移流程 |
 | 结果集过大 | 接口不做截断，一次误查大表会把整表读进内存并拖垮服务 | **调用方必须自带 `LIMIT/OFFSET`**（列表页 20~500 行为宜）；`ctx` 透传超时；对慢查询单独打点 |
+
+> 说明：wss 右栏的 biz 搜索是**唯一**在 handler 里做内存排序/截断的用例（`limit` 50/200），因为 `FileStore` 不解析 `ORDER BY/LIMIT`；切到 PostgreSQL 后可把 `ORDER BY creTime DESC LIMIT $2` 一并下推，接口形状不变。
 | 类型不确定 | PG 的 `numeric` 可能以 `[]byte`/字符串返回，`timestamptz` 为 `time.Time` | 实现已把 `[]byte` 转 `string`；其余按驱动原样透出，业务侧做显式断言/转换 |
 | 重试幂等 | 引擎重跑节点会再次执行 SQL，裸 `INSERT` 产生重复行 | 写语句带唯一键 + `ON CONFLICT DO UPDATE`，或用业务幂等键去重 |
 | 方言绑定 | 原生 SQL 与具体数据库绑定，无法切换到文件/内存后端 | 该接口只面向真实 SQL 库；单测用 stub 驱动或独立测试库，不参与内存后端契约测试 |

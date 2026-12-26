@@ -34,7 +34,7 @@ const (
 var (
 	insertRe   = regexp.MustCompile(`(?is)^insert\s+into\s+("?[A-Za-z_][\w.]*"?)\s*\(([^)]*)\)\s*values\s*\(([^)]*)\)\s*;?$`)
 	selectRe   = regexp.MustCompile(`(?is)^select\s+(.+?)\s+from\s+("?[A-Za-z_][\w.]*"?)(?:\s+where\s+(.+?))?\s*;?$`)
-	condRe     = regexp.MustCompile(`(?is)^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)$`)
+	condRe     = regexp.MustCompile(`(?is)^([A-Za-z_][A-Za-z0-9_]*)\s*(=|ilike)\s*(.+)$`)
 	andSplitRe = regexp.MustCompile(`(?i)\s+and\s+`)
 	identRe    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 	safeNameRe = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
@@ -83,8 +83,9 @@ func (s *FileStore) Run(ctx context.Context, query string, args ...any) (*v1.SQL
 	}
 }
 
-// selectRows 支持 `SELECT <cols> FROM <tbl> [WHERE c1 = $1 AND c2 = 'x']`：
+// selectRows 支持 `SELECT <cols> FROM <tbl> [WHERE c1 = $1 AND c2 ILIKE $2]`：
 // 遍历目录逐条 JSON 过滤，列名按查询顺序投影，`*` 取全部列（按字典序）。
+// 条件算子只有等值与 ILIKE（后者大小写不敏感，只解释首尾 %，见 matchILike）。
 func (s *FileStore) selectRows(stmt string, args []any) (*v1.SQLResult, error) {
 	m := selectRe.FindStringSubmatch(stmt)
 	if m == nil {
@@ -159,34 +160,92 @@ func selectColumns(raw string) ([]string, bool, error) {
 	return cols, false, nil
 }
 
-// parseConds 解析 WHERE 的等值条件；只支持 `col = $n` 或 `col = 'lit'`，多条件用 AND。
-func parseConds(raw string, args []any) (map[string]any, error) {
-	out := map[string]any{}
+// condOp WHERE 支持的算子。
+type condOp uint8
+
+const (
+	opEqual condOp = iota
+	opILike
+)
+
+// cond 一条 WHERE 条件：列、算子与比较值。
+type cond struct {
+	column string
+	op     condOp
+	value  any
+}
+
+// parseConds 解析 WHERE 条件；支持 `col = $n|'lit'` 与 `col ILIKE $n|'lit'`，多条件用 AND。
+func parseConds(raw string, args []any) ([]cond, error) {
 	if strings.TrimSpace(raw) == "" {
-		return out, nil
+		return nil, nil
 	}
+	var out []cond
 	for _, term := range andSplitRe.Split(raw, -1) {
 		m := condRe.FindStringSubmatch(strings.TrimSpace(term))
 		if m == nil {
-			return nil, fmt.Errorf("file store: unsupported where term %q, only `col = value` is supported", term)
+			return nil, fmt.Errorf("file store: unsupported where term %q, only `col = value` / `col ILIKE value` is supported", term)
 		}
-		v, err := value(strings.TrimSpace(m[2]), args)
+		v, err := value(strings.TrimSpace(m[3]), args)
 		if err != nil {
 			return nil, err
 		}
-		out[m[1]] = v
+		op := opEqual
+		if strings.EqualFold(m[2], "ilike") {
+			op = opILike
+		}
+		out = append(out, cond{column: m[1], op: op, value: v})
 	}
 	return out, nil
 }
 
-func matchConds(rec map[string]any, conds map[string]any) bool {
-	for k, want := range conds {
-		got, ok := rec[k]
-		if !ok || fmt.Sprint(got) != fmt.Sprint(want) {
+func matchConds(rec map[string]any, conds []cond) bool {
+	for _, c := range conds {
+		got, ok := rec[c.column]
+		if !ok {
+			return false
+		}
+		if c.op == opILike {
+			if !matchILike(got, c.value) {
+				return false
+			}
+			continue
+		}
+		if fmt.Sprint(got) != fmt.Sprint(c.value) {
 			return false
 		}
 	}
 	return true
+}
+
+// matchILike 大小写不敏感的 LIKE：只解释首尾 %（包含/后缀/前缀/全等四种），
+// 中间的 % 与 _ 按字面处理——与 PostgreSQL 的通配语义有差异，见 README「业务 SQL 存取接口」。
+func matchILike(got, want any) bool {
+	s, ok := got.(string)
+	if !ok {
+		return false
+	}
+	pat, ok := want.(string)
+	if !ok {
+		return false
+	}
+	head := strings.HasPrefix(pat, "%")
+	tail := strings.HasSuffix(pat, "%")
+	body := strings.ToLower(strings.Trim(pat, "%"))
+	if body == "" {
+		return true // 只有 % 时等于不过滤
+	}
+	s = strings.ToLower(s)
+	switch {
+	case head && tail:
+		return strings.Contains(s, body)
+	case head:
+		return strings.HasSuffix(s, body)
+	case tail:
+		return strings.HasPrefix(s, body)
+	default:
+		return s == body
+	}
 }
 
 func (s *FileStore) insert(stmt string, args []any) (*v1.SQLResult, error) {

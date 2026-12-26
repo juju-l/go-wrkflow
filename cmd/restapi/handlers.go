@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -167,6 +168,96 @@ func instanceName(e *engine.Engine) http.HandlerFunc {
 			}
 		}
 		writeJSON(w, map[string]string{"instanceId": id, "name": name}, nil)
+	}
+}
+
+// listBizs 业务名模糊搜索：GET /api/v1/bizs?name=<kw>&limit=50。
+//
+//   - 匹配下推到存储：`SELECT ... FROM biz WHERE name ILIKE $1`，参数固定为 `%kw%`；
+//     FileStore 实现大小写不敏感的包含匹配（只解释首尾 %），SQLStore 走 PG 的 ILIKE。
+//     关键字为空时传 `%`，等于不过滤，即“最近记录”。
+//   - 排序与截断留在内存：creTime 倒序（零值排末尾）、同一时刻按 name 正序；
+//     limit 缺省 50、上限 200，数字就地写死，不额外定义常量或辅助方法。
+//   - 响应 {list,total,limit}：total 是命中总数，list 是截断后的当前页；不复用 v1.PageResult，
+//     实例列表仍走 page/size，两者互不影响。
+func listBizs(e *engine.Engine) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		store := e.BizStore()
+		if store == nil {
+			writeJSON(w, nil, errors.New("biz store is not configured"))
+			return
+		}
+
+		// 搜索行就地声明：只暴露检索与跳转需要的字段，不外溢到 v1 或包级类型。
+		type bizRow struct {
+			ID         string    `json:"id"`
+			InstanceID string    `json:"instanceId"`
+			Name       string    `json:"name"`
+			CreTime    string    `json:"creTime"`
+			cre        time.Time // 排序用，仅内存，不出 JSON
+		}
+
+		limit := 50
+		if v, err := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("limit"))); err == nil && v > 0 {
+			limit = v
+		}
+		if limit > 200 {
+			limit = 200
+		}
+
+		// 关键字为空传 "%"：FileStore 里剥掉首尾 % 后为空即全命中，PG 里也匹配所有非 NULL。
+		pattern := "%"
+		if kw := strings.TrimSpace(r.URL.Query().Get("name")); kw != "" {
+			pattern = "%" + kw + "%"
+		}
+
+		res, err := store.Run(r.Context(), "SELECT id, instance_id, name, creTime FROM biz WHERE name ILIKE $1", pattern)
+		if err != nil {
+			writeJSON(w, nil, err)
+			return
+		}
+
+		hits := make([]bizRow, 0, len(res.Rows))
+		for _, row := range res.Rows {
+			name, _ := row["name"].(string)
+			if name = strings.TrimSpace(name); name == "" {
+				continue // 无名记录不参与检索
+			}
+			// creTime 随存储实现不同：SQLStore 给 time.Time，FileStore 读回 RFC3339 字符串。
+			var cre time.Time
+			switch v := row["creTime"].(type) {
+			case time.Time:
+				cre = v
+			case string:
+				cre, _ = time.Parse(time.RFC3339, v)
+			}
+			id, _ := row["id"].(string)
+			inst, _ := row["instance_id"].(string)
+			stamp := ""
+			if !cre.IsZero() {
+				stamp = cre.Format(time.RFC3339)
+			}
+			hits = append(hits, bizRow{ID: id, InstanceID: inst, Name: name, CreTime: stamp, cre: cre})
+		}
+
+		sort.SliceStable(hits, func(i, j int) bool {
+			if hits[i].cre.Equal(hits[j].cre) {
+				return hits[i].Name < hits[j].Name
+			}
+			if hits[i].cre.IsZero() {
+				return false
+			}
+			if hits[j].cre.IsZero() {
+				return true
+			}
+			return hits[i].cre.After(hits[j].cre)
+		})
+
+		total := len(hits)
+		if total > limit {
+			hits = hits[:limit]
+		}
+		writeJSON(w, map[string]any{"list": hits, "total": total, "limit": limit}, nil)
 	}
 }
 

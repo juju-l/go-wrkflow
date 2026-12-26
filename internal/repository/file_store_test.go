@@ -229,6 +229,58 @@ func TestFileStore_SeedSkipsExistingAdmin(t *testing.T) {
 	}
 }
 
+func TestFileStore_SelectBizILike(t *testing.T) {
+	s, _ := newTempStore(t)
+	ctx := context.Background()
+	now := time.Date(2026, 12, 25, 8, 0, 0, 0, time.UTC)
+	for _, rec := range []struct{ id, name string }{
+		{"biz-1", "Create-PR-Flow"},
+		{"biz-2", "merge pr flow"},
+		{"biz-3", "Release-Pipeline_v2"},
+	} {
+		if _, err := s.Run(ctx, insertBizSQL, rec.id, "auth-1", "inst-"+rec.id, rec.name, now, now, nil); err != nil {
+			t.Fatalf("insert %s: %v", rec.id, err)
+		}
+	}
+
+	// 两端 %：大小写不敏感包含匹配。
+	res, err := s.Run(ctx, "SELECT id, name FROM biz WHERE name ILIKE $1", "%PR%")
+	if err != nil {
+		t.Fatalf("ilike contains: %v", err)
+	}
+	if res.RowsAffected != 2 {
+		t.Fatalf("want 2 rows for %%PR%%, got %d (%+v)", res.RowsAffected, res.Rows)
+	}
+
+	// 仅尾部 %：前缀匹配。
+	res, err = s.Run(ctx, "SELECT id FROM biz WHERE name ILIKE $1", "create%")
+	if err != nil || res.RowsAffected != 1 || res.Rows[0]["id"] != "biz-1" {
+		t.Fatalf("ilike prefix mismatch: %+v err=%v", res, err)
+	}
+
+	// 仅一个 %：不过滤，返回全部。
+	res, err = s.Run(ctx, "SELECT id FROM biz WHERE name ILIKE $1", "%")
+	if err != nil || res.RowsAffected != 3 {
+		t.Fatalf("ilike all mismatch: rows=%d err=%v", res.RowsAffected, err)
+	}
+
+	// 无 % 时按等值（大小写不敏感）；`_` 不做单字符通配，按字面处理。
+	if res, err = s.Run(ctx, "SELECT id FROM biz WHERE name ILIKE $1", "release-pipeline_v2"); err != nil || res.RowsAffected != 1 {
+		t.Fatalf("ilike exact mismatch: %+v err=%v", res, err)
+	}
+	if res, err = s.Run(ctx, "SELECT id FROM biz WHERE name ILIKE $1", "%pipeline?v2%"); err != nil || res.RowsAffected != 0 {
+		t.Fatalf("`_` must be literal: %+v err=%v", res, err)
+	}
+
+	// 等值条件与非字符串列仍走原路径；不支持的算子继续报错。
+	if _, err := s.Run(ctx, "SELECT id FROM biz WHERE instance_id = $1", "inst-biz-2"); err != nil {
+		t.Fatalf("equality on biz: %v", err)
+	}
+	if _, err := s.Run(ctx, "SELECT id FROM biz WHERE name ~ $1", "pr"); err == nil {
+		t.Fatal("want error for unsupported operator")
+	}
+}
+
 func TestFileStore_SelectAuthByName(t *testing.T) {
 	s, _ := newTempStore(t)
 	adminID, _, err := s.SeedAdminAuth()

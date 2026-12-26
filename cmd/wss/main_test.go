@@ -27,8 +27,25 @@ func TestDebugPage(t *testing.T) {
 	if ct := rec.Header().Get("Content-Type"); !contains(ct, "text/html") {
 		t.Fatalf("content-type = %q", ct)
 	}
-	if !contains(rec.Body.String(), "wrkflow") {
+	body := rec.Body.String()
+	if !contains(body, "wrkflow") {
 		t.Fatal("debug page body missing title")
+	}
+	// 三栏比例与右栏业务面板：搜索框、独立滚动列表、页脚恢复按钮均需在位。
+	for _, want := range []string{
+		`calc(15.5% - 4px)`,
+		`calc(63% - 16px)`,
+		`calc(21.5% - 4px)`,
+		`id="bizSearch"`,
+		`id="bizList"`,
+		`id="bizResume"`,
+		`/api/v1/bizs?name=`,
+		`function fitName`,
+		`function resumeLive`,
+	} {
+		if !contains(body, want) {
+			t.Fatalf("debug page missing %q", want)
+		}
 	}
 }
 

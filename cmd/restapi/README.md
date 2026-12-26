@@ -22,6 +22,7 @@ go run ./cmd/restapi -addr :8080 -config ./config
 | `GET` | `/api/v1/instances?page=&size=` | 实例分页列表（含总数）；`page` 缺省 1，`size` 缺省取总数（不分页），响应回显归一化后的值 |
 | `GET` | `/api/v1/instances/{id}` | 实例详情（节点与动作树），不存在 404 |
 | `GET` | `/api/v1/instances/{id}/name` | 业务名反查 biz 记录，返回 `200 {"instanceId":"...","name":"..."}`；无记录时 `name` 为空串 |
+| `GET` | `/api/v1/bizs?name=&limit=` | 业务名模糊搜索（`WHERE name ILIKE $1`，参数 `%kw%`），返回 `200 {"list":[{"id","instanceId","name","creTime"}],"total":N,"limit":50}`；`name` 省略等于不过滤（`%`），`limit` 缺省 50、上限 200，`creTime` 倒序 |
 
 ## 控制面
 
@@ -136,6 +137,10 @@ len = 1 + len(payload)，大端，单帧上限 8 MiB
 - **唯一性约定**：`biz.name` 由业务规则生成，**约定全局唯一**（当前 `inst-<序号>`，启动按已落库实例数续号）。文件存储没有唯一约束，重复即展示歧义，由业务规则保证。
 - **查询代价（已接受）**：`FileStore` 的 SELECT 没有索引，每次调用都会扫一遍 `bizs/` 下的全部 JSON。wss 页面按 tab **实时**调用（客户端侧 `nameCache` 只做本次会话去重，不落存储），tab 数量 × 轮询频率会带来可观的 IO，这是"状态机零侵入"换来的代价。
 - **前端回退**：wss 页面 tab 文案为 `nameCache[id] || id`，名称返回空就显示实例 ID；完整 ID 始终放在 `title` 悬浮提示里。
+- **模糊搜索**：`GET /api/v1/bizs?name=<kw>&limit=<n>` 供 wss 右栏业务面板使用，**不复用** `page/size`（实例分页与业务检索是两套语义）。
+  - 匹配下推到存储：`SELECT id, instance_id, name, creTime FROM biz WHERE name ILIKE $1`，参数固定 `%kw%`，关键字为空传 `%`。`FileStore` 侧只解释首尾 `%`（`_` 与中间 `%` 按字面），`SQLStore` 侧是 PostgreSQL 完整 `ILIKE`——两侧语义差异见 `internal/repository/README.md`。
+  - 排序与截断留在 handler 内存：`creTime` 倒序（零值排末尾）、同刻按 `name` 正序；`limit` 缺省 50、上限 200，数字就地写在方法内。`total` 是命中总数、`list` 是截断后的当前页，**不提供下一页**（一次最多 200 条，够定位实例即可）。
+  - 响应行是 handler 内局部类型 `bizRow`（`id/instanceId/name/creTime`），不进 `v1`、也不复用 `PageResult`。
 
 ## 其他
 
