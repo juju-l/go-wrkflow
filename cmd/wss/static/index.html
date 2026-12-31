@@ -195,6 +195,9 @@
     }
     .node:hover .node-ctrl { visibility: visible; }
     .node .node-ctrl.release, .group-title .scope-ctrl.release { background: #d29922; }
+    /* 唤醒：模板休眠节点唯一的合法动作，用“已唤醒”同色以区别于暂停/恢复。 */
+    .node .node-ctrl.wake, .group-title .scope-ctrl.wake { background: var(--c-resumed); }
+    .node .node-ctrl[disabled], .group-title .scope-ctrl[disabled] { background: #eef1f5; color: var(--muted); cursor: default; }
     .group-title .scope-ctrl {
       margin-left: auto; display: none; white-space: nowrap;
       background: #1f6feb; color: #fff; border: 0; border-radius: 5px;
@@ -713,16 +716,17 @@
         title.appendChild(tag);
         title.appendChild(name);
 
-        // Stage 级作用域控制：悬浮标题显示，暂停/恢复整段（Stage 及其下全部 Task）。
+        // Stage 级作用域控制：悬浮标题显示，与节点共用三态（暂停整段 / 恢复整段 / 唤醒整段）。
         const stageNode = nodesById.get(stage.id) || { id: stage.id, level: "Stage", status: "Pending", isPause: false };
+        const stageAction = nodeAction(stageNode);
         const scopeCtrl = document.createElement("button");
-        scopeCtrl.className = "scope-ctrl" + (stageNode.isPause ? " release" : "");
-        scopeCtrl.textContent = stageNode.isPause ? "恢复整段" : "暂停整段";
+        scopeCtrl.className = "scope-ctrl" + ctrlClass(stageAction);
+        scopeCtrl.textContent = scopeLabel(stageAction);
         scopeCtrl.addEventListener("click", (ev) => {
           ev.stopPropagation();
-          togglePause(stageNode, scopeCtrl);
+          togglePause(stageNode, scopeCtrl, stageAction);
         });
-        if (!isTerminalStatus(stageNode.status)) title.appendChild(scopeCtrl);
+        if (stageAction !== "none") title.appendChild(scopeCtrl);
 
         group.appendChild(title);
 
@@ -792,20 +796,21 @@
       sub.className = "sub";
       sub.textContent = node.status || "Pending";
 
-      // 悬浮操作：未暂停显示“暂停”，已暂停显示“恢复”；终态节点不再提供控制。
+      // 悬浮操作按三态取唯一动作：挂起点只给“唤醒”，控制态暂停给“恢复”，其余给“暂停”。
+      const action = nodeAction(node);
       const ctrl = document.createElement("button");
-      ctrl.className = "node-ctrl" + (node.isPause ? " release" : "");
-      ctrl.textContent = node.isPause ? "恢复" : "暂停";
+      ctrl.className = "node-ctrl" + ctrlClass(action);
+      ctrl.textContent = ctrlLabel(action);
       ctrl.addEventListener("click", (ev) => {
         ev.stopPropagation();
-        togglePause(node, ctrl);
+        togglePause(node, ctrl, action);
       });
 
 
       wrap.appendChild(circle);
       wrap.appendChild(label);
       wrap.appendChild(sub);
-      if (!isTerminalStatus(node.status)) wrap.appendChild(ctrl);
+      if (action !== "none") wrap.appendChild(ctrl);
 
       wrap.addEventListener("mouseenter", (ev) => showNodeTooltip(ev, node));
       wrap.addEventListener("mousemove", moveTooltip);
@@ -818,6 +823,32 @@
       return st === "Succeeded" || st === "Failed" || st === "Skipped";
     }
 
+    // nodeAction 给出节点悬浮时的唯一动作：none / pause / resume / wake。
+    // Stage、Step 的 Suspended 多数是从子节点派生的汇总态，对它们唤醒是空转（实测 200 但无任何变化），
+    // 因此只有“没有 Suspended 子节点”的 Suspended 节点才当作真正的挂起点，提供唤醒；
+    // 由子派生的挂起祖先不给任何按钮，避免误操作。
+    function nodeAction(node) {
+      if (!node || isTerminalStatus(node.status)) return "none";
+      if (node.isPause) return "resume";
+      if (node.status !== "Suspended") return "pause";
+      // IsResume 为真说明唤醒已触发（动作链重跑中或已完成），不再给二次唤醒；
+      // 引擎在重跑失败时会回滚该标记，届时按钮重新出现，允许重试。
+      if (node.isResume) return "none";
+      const hasSuspendedChild = ((detail && detail.nodes) || []).some(
+        (n) => n.parentId === node.id && n.status === "Suspended"
+      );
+      return hasSuspendedChild ? "none" : "wake";
+    }
+
+    function ctrlClass(action) {
+      return action === "resume" ? " release" : action === "wake" ? " wake" : "";
+    }
+
+    // ctrlLabel / scopeLabel 只差“整段”后缀，文案集中在此处便于测试断言。
+    const CTRL_LABEL = { pause: "暂停", resume: "恢复", wake: "唤醒" };
+    function ctrlLabel(action) { return CTRL_LABEL[action] || ""; }
+    function scopeLabel(action) { return action === "none" ? "" : ctrlLabel(action) + "整段"; }
+
     // opMsg 在底部状态栏给出一次操作结果提示，几秒后自动消失。
     let opTimer = null;
     function opMsg(text, ok) {
@@ -829,16 +860,22 @@
       if (text) opTimer = setTimeout(() => { el.textContent = ""; }, 6000);
     }
 
-    // togglePause 对节点作用域执行暂停/恢复，失败时给出原因并保留原状。
-    async function togglePause(node, btn) {
+    // togglePause 对节点作用域执行一种动作：暂停 / 恢复（清控制态暂停）/ 唤醒（模板休眠）。
+    // 唤醒与恢复走同一个 resume 接口，差别只在文案；唤醒是同步执行动作链，
+    // 请求会一直挂到动作结束，所以按钮期间显示“唤醒中…”，避免被当成无响应。
+    async function togglePause(node, btn, action) {
       const host = $("host").value.trim();
       // 冻结期内的节点操作属于“预览中的实例”，优先作用于预览目标。
       const instId = (biz.frozen && biz.preview) || activeInstance || $("instance").value.trim();
       if (!host || !instId || !node.id) return;
-      const releasing = !!node.isPause;
+      const mode = action || nodeAction(node);
+      if (mode === "none") return;
+      const verb = ctrlLabel(mode);
+      const prevText = btn.textContent;
       btn.disabled = true;
+      if (mode === "wake") btn.textContent = "唤醒中…";
       try {
-        const res = await fetch(`http://${host}/api/v1/instances/${instId}/${releasing ? "resume" : "pause"}`, {
+        const res = await fetch(`http://${host}/api/v1/instances/${instId}/${mode === "pause" ? "pause" : "resume"}`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ nodeId: node.id }),
@@ -849,13 +886,15 @@
             const body = await res.json();
             if (body && body.error) msg = body.error;
           } catch (e) { /* 非 JSON 响应，保留状态码 */ }
-          opMsg(`${releasing ? "恢复" : "暂停"} ${node.id} 失败：${msg}`, false);
+          opMsg(`${verb} ${node.id} 失败：${msg}`, false);
+          btn.textContent = prevText;
           return;
         }
-        opMsg(`${releasing ? "已恢复" : "已暂停"} ${node.id || "实例"}`, true);
+        opMsg(mode === "pause" ? `已暂停 ${node.id}` : `${verb === "唤醒" ? "已唤醒" : "已恢复"} ${node.id}`, true);
         await fetchDetail(instId);
       } catch (e) {
-        opMsg(`${releasing ? "恢复" : "暂停"} ${node.id} 失败：${e}`, false);
+        opMsg(`${verb} ${node.id} 失败：${e}`, false);
+        btn.textContent = prevText;
       } finally {
         btn.disabled = false;
       }
@@ -889,7 +928,9 @@
       tooltip.appendChild(title);
       tooltip.appendChild(row("层级", node.level));
       tooltip.appendChild(row("状态", node.status));
-      if (node.isResume) tooltip.appendChild(row("恢复", "已唤醒"));
+      // 休眠与暂停是两套语义：休眠只可唤醒（重跑动作链），暂停只可恢复（放行控制态）。
+      if (node.status === "Suspended" && !node.isPause) tooltip.appendChild(row("休眠", "等待唤醒（点击唤醒）"));
+      if (node.isResume) tooltip.appendChild(row("唤醒", "已唤醒，动作已重跑"));
       if (node.isPause) tooltip.appendChild(row("暂停", "已暂停（点击恢复）"));
       if (isTimeout(node)) tooltip.appendChild(row("类型", "超时"));
       tooltip.appendChild(row("耗时", fmtMs(node.costMs)));

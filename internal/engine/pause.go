@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"go-wrkflow/app/vipex.cc/wkf/v1"
@@ -150,6 +151,11 @@ func (e *Engine) Resume(instanceID v1.InstanceID, nodeID v1.NodeID) error {
 	if ref == nil {
 		return v1.ErrNotFound
 	}
+	// 只允许唤醒自身 isSuspend 的挂起点：Stage/Step 由子节点派生出的 Suspended 是汇总态，
+	// 对它“唤醒”会重跑整棵子树并覆盖已唤醒的 Task，因此如实拒绝并指向真正的挂起点。
+	if !ref.ownSuspend() {
+		return fmt.Errorf("%w: %s is suspended by its descendants, wake the suspended child instead", v1.ErrSuspended, nodeID)
+	}
 
 	// 首次唤醒：先置 IsResume=true，避免顺序重复唤醒；执行失败时回滚以便重试。
 	node.IsResume = true
@@ -178,6 +184,11 @@ func (e *Engine) Resume(instanceID v1.InstanceID, nodeID v1.NodeID) error {
 	// 唤醒双发：节点恢复事件 + OpResume 审计事件
 	e.publish(v1.EventNodeResumed, inst.ID, node.ID, "", "", nil)
 	e.publish(v1.EventOpResume, inst.ID, node.ID, "", "", nil)
+
+	// 唤醒成功后从断点续跑余下调度，直到下一次挂起或实例结束；失败时不续跑，保留重试机会。
+	if node.Status == v1.NodeSucceeded {
+		e.resumeWake(inst, st, node.ID)
+	}
 	return nil
 }
 

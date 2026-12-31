@@ -37,6 +37,8 @@ go run ./cmd/restapi -addr :8080 -config ./config
 - 暂停/恢复分别发布 `InstanceSuspended`（或 `NodePaused`）/ `NodeReleased`，并写审计 `OpPause` / `OpResume`。
 - 状态码分层：`ErrNotFound` → 404（实例或节点不存在，含"节点尚未被创建"）；`ErrNodeNotRunning`（对已终态节点暂停）、`ErrSuspended`（恢复时机不对）、`ErrAlreadyResumed`、`ErrTerminated` → **409**；其余内部错误 → 500。
 - 恢复落在暂停根上：实例根暂停时对任意子节点 `resume` 等价于恢复实例；节点只有继承暂停位时会向上找到最近的暂停根整体放行，不会出现"返回 200 但上层仍暂停"。
+- 模板休眠节点（`isSuspend`）的 `resume` 是**唤醒 + 续跑**：重跑该节点动作链后继续调度「同 Step 余下 Task → 同 Stage 余下 Step → 后续 Stage」，跳过已 `Succeeded` 的节点，直到下一次挂起或实例结束才返回（同步，可能耗时较长）。
+- 只接受自身 `isSuspend` 的挂起点：对由子节点派生的 `Suspended`（Stage/Step 汇总态）唤醒返回 **409**，提示改为唤醒真正的挂起子节点。
 
 ## WS 推送面
 

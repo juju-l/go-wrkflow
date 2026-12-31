@@ -42,6 +42,9 @@ func TestDebugPage(t *testing.T) {
 		`/api/v1/bizs?name=`,
 		`function fitName`,
 		`function resumeLive`,
+		`function nodeAction`,
+		`function ctrlLabel`,
+		`wake: "唤醒"`,
 	} {
 		if !contains(body, want) {
 			t.Fatalf("debug page missing %q", want)

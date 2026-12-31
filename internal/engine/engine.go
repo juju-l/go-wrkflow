@@ -256,6 +256,84 @@ func (e *Engine) recoverInstance(inst *v1.InstanceRecord, tpl *v1.FlowTpl, async
 	e.publish(instanceEvent(inst.Status), inst.ID, "", "", inst.Reason, nil)
 }
 
+// resumeWake 唤醒成功后的续跑：从被唤醒的节点向上补齐调度，直到下一次挂起或实例结束。
+// 顺序为「同 Step 余下 Task → 同 Stage 余下 Step → 后续 Stage」，全程跳过已 Succeeded 的节点
+// （不重跑已成功任务），超时按本段续跑重新计时；期间再次挂起的 Task 原样停在 Suspended，
+// 失败则按 finishParent 正常向上传播。三处续跑都复用 recover* 的同一条记录驱动循环，不另写调度。
+func (e *Engine) resumeWake(inst *v1.InstanceRecord, st *runtime.InstanceState, nodeID v1.NodeID) {
+	tpl := st.Template
+	if tpl == nil {
+		return
+	}
+	ref := findNode(tpl, nodeID)
+	if ref == nil {
+		return
+	}
+
+	// 定位被唤醒节点所属 Stage，并记下其在模板中的序号（后续 Stage 从它之后开始补）。
+	var stage *v1.Stage
+	stageID := v1.NodeID("")
+	stageIdx := -1
+	switch ref.level {
+	case v1.LevelStage:
+		stage, stageID, stageIdx = ref.stage, nodeID, indexOfStage(tpl, ref.stage)
+	case v1.LevelStep:
+		stage, stageID, stageIdx = ref.stage, v1.NodeID(ref.parentID), indexOfStage(tpl, ref.stage)
+	case v1.LevelTask:
+		stepRef := findNode(tpl, v1.NodeID(ref.parentID))
+		if stepRef == nil || stepRef.step == nil {
+			return
+		}
+		stage, stageID, stageIdx = stepRef.stage, v1.NodeID(stepRef.parentID), indexOfStage(tpl, stepRef.stage)
+		// 先把同 Step 余下 Task 跑完；已成功的 Task（含刚唤醒的这个）由 continueStep 自行跳过。
+		if stepNode := findRecord(inst, v1.NodeID(ref.parentID)); stepNode != nil && stepNode.Status != v1.NodeSucceeded {
+			e.continueStep(inst, stepNode, stepRef.step, st.Async)
+		}
+	}
+	if stage == nil || stageID == "" {
+		return
+	}
+
+	// Step/Task 级唤醒：所在 Stage 尚未完成则继续跑余下 Step（Stage 级唤醒已整段跑过，此处自然跳过）。
+	stageNode := findRecord(inst, stageID)
+	if stageNode != nil && stageNode.Status != v1.NodeSucceeded {
+		e.continueStage(inst, stageNode, stage, st.Async)
+	}
+
+	// 所在 Stage 仍未成功（再次挂起或失败）：停在本次挂起，等下一次人工唤醒。
+	if stageNode == nil || stageNode.Status != v1.NodeSucceeded {
+		e.finalizeWake(inst, st)
+		return
+	}
+
+	// 补后续 Stage：已成功的早退，未创建的整段执行，挂起的保持原状。
+	for i := stageIdx + 1; i < len(tpl.Spec.Stages); i++ {
+		e.recoverStage(inst, &tpl.Spec.Stages[i], st.Async)
+	}
+	e.finalizeWake(inst, st)
+}
+
+// finalizeWake 收尾唤醒续跑：按节点状态汇总实例终态，落库并发布实例事件；
+// 进入终态时取消实例上下文，释放超时定时器（原编排协程已退出，没人再替它收尾）。
+func (e *Engine) finalizeWake(inst *v1.InstanceRecord, st *runtime.InstanceState) {
+	e.finalizeInstance(inst, st.Async)
+	_ = e.repo.SaveInstance(inst)
+	e.publish(instanceEvent(inst.Status), inst.ID, "", "", inst.Reason, nil)
+	if instanceTerminal(inst.Status) {
+		st.Async.Cancel()
+	}
+}
+
+// indexOfStage 返回 Stage 在模板中的序号；不存在返回 -1。
+func indexOfStage(tpl *v1.FlowTpl, stage *v1.Stage) int {
+	for i := range tpl.Spec.Stages {
+		if &tpl.Spec.Stages[i] == stage {
+			return i
+		}
+	}
+	return -1
+}
+
 // recoverStage 定位已有 Stage 节点：已成功/挂起跳过；中断则保留已成功后代，从断点重跑未完成子树。
 func (e *Engine) recoverStage(inst *v1.InstanceRecord, stage *v1.Stage, async *ext.AsynCtx) {
 	node := findRecord(inst, v1.NodeID(metaID(stage.Meta)))
@@ -271,7 +349,12 @@ func (e *Engine) recoverStage(inst *v1.InstanceRecord, stage *v1.Stage, async *e
 	if node.IsPause {
 		return
 	}
+	e.continueStage(inst, node, stage, async)
+}
 
+// continueStage 在已有 Stage 节点上续跑余下 Step：已成功的 Step 跳过、遇挂起停下，最后按子树最差状态回填。
+// 重启续跑与唤醒续跑共用此循环，超时按本次续跑段重新计时。
+func (e *Engine) continueStage(inst *v1.InstanceRecord, node *v1.NodeRecord, stage *v1.Stage, async *ext.AsynCtx) {
 	resetForRerun(node)
 	start := time.Now()
 	for i := range stage.Steps {
@@ -302,7 +385,12 @@ func (e *Engine) recoverStep(inst *v1.InstanceRecord, parentID string, step *v1.
 	if node.IsPause {
 		return
 	}
+	e.continueStep(inst, node, step, async)
+}
 
+// continueStep 在已有 Step 节点上续跑余下 Task：已成功的 Task 跳过并作为 depends 前置，
+// 其余按顺序重跑（可能再次挂起或失败），最后按子树最差状态回填 Step。
+func (e *Engine) continueStep(inst *v1.InstanceRecord, node *v1.NodeRecord, step *v1.Step, async *ext.AsynCtx) {
 	resetForRerun(node)
 	start := time.Now()
 	pre := make(map[v1.NodeID]*v1.NodeRecord)
@@ -623,6 +711,22 @@ type nodeRef struct {
 	stage    *v1.Stage
 	step     *v1.Step
 	task     *v1.Task
+}
+
+// ownSuspend 判断节点是否因自身 isSuspend 挂起。由子节点派生的挂起态（Stage/Step 的
+// Suspended 汇总态）不是真挂起点：对它唤醒会重跑整棵子树，把已唤醒的成果覆盖掉。
+func (r *nodeRef) ownSuspend() bool {
+	switch {
+	case r == nil:
+		return false
+	case r.task != nil:
+		return r.task.Ext.IsSuspend
+	case r.step != nil:
+		return r.step.Ext.IsSuspend
+	case r.stage != nil:
+		return r.stage.Ext.IsSuspend
+	}
+	return false
 }
 
 func findNode(tpl *v1.FlowTpl, id v1.NodeID) *nodeRef {
